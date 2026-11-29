@@ -55,6 +55,44 @@ def _validated(action):
         raise InstallHeld('Cloud installation held; retain the exact owner window and native receipts') from None
 
 
+def _qualify_renewal_owner_contract(plan,owner,authorization):
+    """Pure metadata binding for the renewal child owner grant; no file access.
+
+    This is the child owner grant, distinct from the master v3 grant and the
+    legacy case descriptor; nothing here resolves, reads or translates an old
+    grant. Malformed shapes become a sanitized hold via _validated.
+    """
+    return _validated(lambda:_qualify_renewal_owner_contract_metadata(plan,owner,authorization))
+
+
+def _qualify_renewal_owner_contract_metadata(plan,owner,authorization):
+    def held():raise InstallHeld('Cloud installation held; retain the exact owner window and native receipts')
+    def nonempty(value):return type(value) is str and value!=''
+    def hash64(value):return type(value) is str and re.fullmatch('[a-f0-9]{64}',value) is not None
+    if type(plan) is not dict or type(owner) is not dict or type(authorization) is not dict:held()
+    require(plan['schema']=='onoes-cloud-renewal-window/v1')
+    require(owner['schema']=='onoes-cloud-owner-renewal-operation/v1')
+    require(owner['workspace']==plan['workspace'] and owner['sdk']==plan['sdk']
+        and owner['evidence']==plan['evidence']['owner'])
+    access=owner['access'];require(type(access) is dict)
+    require(access=={'agentId':'cyony','privateScope':'agent/cyony/private',
+        'readerPrincipal':'context-cyony','sharedProject':'onoes-mesh','sharedReadOnly':True,
+        'curatedSources':[]})
+    require(type(access['sharedReadOnly']) is bool and type(access['curatedSources']) is list)
+    require(all(type(access[k]) is str for k in ('agentId','privateScope','readerPrincipal','sharedProject')))
+    require(hash64(plan['owner']['planSha256']))
+    require(authorization=={'schema':'onoes-cloud-owner-operation-authorization/v1','owner':'Eddie',
+        'decision':'approve_cyony_existing_home_and_mesh_reader_renewal',
+        'planSha256':plan['owner']['planSha256']})
+    epochs=owner['expectedRevokedEpochs'];require(type(epochs) is dict and set(epochs)=={'cyony','context-cyony'})
+    require(all(type(v) is int and v>=2 for v in epochs.values()))
+    for name in ('historicalAdmission','historicalRevocation'):
+        anchor=owner[name]
+        require(type(anchor) is dict and set(anchor)=={'path','sha256'}
+            and nonempty(anchor['path']) and hash64(anchor['sha256']))
+    return True
+
+
 def _qualify_windows_template_bindings(plan,body):
     """Fail-safe Windows template binding readiness; never imports or executes helpers.
 
@@ -335,8 +373,11 @@ class CombinedWindow:
         for value in (self.plan['windows'],self.plan['owner']):
             require(digest(value['entryPath'])==value['entrySha256'])
         owner_auth=read(self.plan['owner']['authorizationPath'])
-        require(owner_auth=={'schema':'onoes-cloud-owner-operation-authorization/v1','owner':'Eddie',
-            'decision':DECISION,'planSha256':self.plan['owner']['planSha256']})
+        if self.plan.get('schema')=='onoes-cloud-renewal-window/v1':
+            require(_qualify_renewal_owner_contract(self.plan,self.owner_body,owner_auth) is True)
+        else:
+            require(owner_auth=={'schema':'onoes-cloud-owner-operation-authorization/v1','owner':'Eddie',
+                'decision':DECISION,'planSha256':self.plan['owner']['planSha256']})
         for which in ('before','after'):
             value=self.plan['backups'][which]
             require(digest(value['entryPath'])==value['entrySha256']
@@ -366,8 +407,9 @@ class CombinedWindow:
                 and self.owner_body['sourcePins'][target]==item['afterSha256'])
         require(not any(os.path.lexists(self.root['private']/name) for name in (
             'WINDOWS-PLAN-DERIVATION.json','NEW-CLIENT-INTENT.dpapi','ROUTE-ADD-ATTEMPT.json','WINDOW-FINALIZED.json')))
-        require(not os.path.lexists(self.owner_body['curatedTransport'])
-            and not os.path.lexists(self.owner_body['curatedCaptureReceipt']))
+        if self.plan.get('schema')!='onoes-cloud-renewal-window/v1':
+            require(not os.path.lexists(self.owner_body['curatedTransport'])
+                and not os.path.lexists(self.owner_body['curatedCaptureReceipt']))
         # The known old public receipt is retained by the native cutover, never
         # replaced on the strength of an HTTP response or local PID alone.
         require(digest(Path(self.plan['workspace']).parent/'workroom-ab-preview-process.json')
