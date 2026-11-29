@@ -364,6 +364,27 @@ class CombinedWindow:
             new_startup=source['newStartup'],new_sha256=source['newStartupSha256'],
             expected_wrapper_sha256=source['wrapperSha256'])
 
+    def _qualify_writer_sdk(self,service):
+        if not self._renewal_mode():return True
+        require(type(service) is dict)
+        runtime_path=service.get('serviceRuntimeProfilePath')
+        reviewed=service.get('serviceRuntimeProfileSha256')
+        require(type(runtime_path) is str and runtime_path
+            and type(reviewed) is str and re.fullmatch(r'[0-9a-f]{64}',reviewed))
+        path=Path(runtime_path)
+        require(path.is_absolute() and path.resolve(strict=True)==path)
+        require(digest(path)==reviewed)
+        runtime=read(path)
+        require(digest(path)==reviewed)
+        sdk=self.plan.get('sdk')
+        require(type(runtime) is dict and type(runtime.get('runtime')) is dict)
+        source=runtime['runtime'].get('mindSource')
+        require(type(source) is str and source and type(sdk) is str and sdk)
+        source_path=Path(source);sdk_path=Path(sdk)
+        require(source_path.is_absolute() and sdk_path.is_absolute() and source_path==sdk_path)
+        return True
+
+
     def preflight(self,pin,evidence):
         require(pin==self.pin and Path(evidence)==self.root['journal'])
         _qualify_windows_template_bindings(self.plan,self.windows_body)
@@ -404,6 +425,7 @@ class CombinedWindow:
         writer=self.owner_body['writer']
         require(digest(writer['path'])==writer['sha256'])
         service=read(writer['path'])
+        require(self._qualify_writer_sdk(service) is True)
         _qualify_owner_tool_grant_bindings(self.plan,service)
         homes=[r for r in service['agentHomeBindings'] if r['agent_id']=='cyony']
         readers=[r['binding'] for r in service['projectReaderBindings']
