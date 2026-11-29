@@ -43,6 +43,7 @@ request = json.loads(sys.stdin.read())
 home = request['home']
 meta = request['meta']
 
+
 # The parent already exported HERMES_HOME=str(home) before this import, so the
 # real Hermes home override comes from the environment, never from an in-process
 # patch.
@@ -62,7 +63,19 @@ from cloud_client_package import sha
 import cloud_client_entry as entry
 
 package = load_bundle(request['packagePath'], request['bundleSha256'])
-assert package.descriptor() == meta
+# The ORIGINAL public package identity is never counterfeited: the selected
+# profile metadata (renewal or first-time) is verified explicitly instead.
+assert package.descriptor() == request['package']
+
+if request['renewalAttempt'] is not None:
+    # Rebuild the fresh renewal profiles from the verified integration source
+    # and prove every fresh profile file on disk byte-equals the rebuild.
+    from cloud_renewal_profiles import build_renewal_profiles
+
+    rebuilt = build_renewal_profiles(package, attempt_id=request['renewalAttempt'])
+    assert rebuilt.descriptor() == meta
+    for name, raw in rebuilt.files.items():
+        assert (Path(home) / name).read_bytes() == raw, name
 
 # Match real select/qualify phases: bind the installed plugin before switch validation.
 evidence = Path(request['evidence'])
@@ -108,9 +121,14 @@ try:
         held_calls.append(1)
         return True
 
-    result = entry._run_checked(
-        'qualify-held', '2' * 64, (plan, None, held, None, package, None)
-    )
+    if request['renewalAttempt'] is not None:
+        # Qualify the NEW renewal profiles through the extracted production
+        # helper: real provider recall plus the dedicated stdio MCP reader.
+        result = entry.qualify_selected_profiles(plan, meta, held)
+    else:
+        result = entry._run_checked(
+            'qualify-held', '2' * 64, (plan, None, held, None, package, None)
+        )
 
     assert result == {
         'verified': True,
@@ -139,8 +157,59 @@ finally:
 '''
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='native client package is Linux-only')
-def test_qualify_held_real_entry_synthetic_tls(tls_home, shared, tmp_path):
+@pytest.fixture
+def mesh_shared(tls_home, context_store, tmp_path):
+    """The real shared endpoint/credential purpose, bound to synthetic Onoes-Mesh.
+
+    The legacy shared fixture intentionally uses fixture-one. Keep that baseline
+    and the production exact-project guard unchanged; this separate fixture
+    exercises the actual Mesh binding with disposable credentials only.
+    """
+    from onoes_mind.agent_context import AgentContextBinding, ProjectContextReader
+    from onoes_mind.agent_home_http import AgentHomeServer
+    from onoes_mind.context_enrollment import enroll_context_reader
+    from onoes_mind.project_context_http import (
+        ProjectReadEndpoint, RemoteProjectContextClient, context_binding_sha256,
+    )
+    from onoes_mind.project_tool_grant import ReviewedProjectToolGrant
+
+    writer, store, _, remember = context_store
+    _, host, _, home_client = tls_home
+    binding = AgentContextBinding(store, 'context-cyony', 'onoes-mesh')
+    tokens = {}
+
+    def save(token):
+        tokens['cyony'] = token
+        return True
+
+    enroll_context_reader(writer, binding, operator_token='synthetic-operator', save_new_token=save)
+    reader = ProjectContextReader(store.database_path, binding=binding)
+    prior = host.project_readers
+    try:
+        grant = ReviewedProjectToolGrant(tmp_path/'mesh-tool-grant.json', binding, 'fixture:mesh-renewal')
+        grant.path.write_bytes(grant.document())
+        endpoint = ProjectReadEndpoint(reader, grant)
+        configured = AgentHomeServer(tuple(host.homes.values()), project_readers=(endpoint,))
+        host.project_readers = configured.project_readers
+
+        def client():
+            home = home_client()
+            return RemoteProjectContextClient(home.base_url, principal_id=binding.principal_id,
+                project_id=binding.project_id, scope_id=store.scope_id,
+                binding_sha256=context_binding_sha256(binding),
+                credential_provider=lambda:tokens['cyony'], ssl_context=home._tls_context, timeout=2)
+
+        def shared_fact(event, claim):
+            return remember(event, claim, project='onoes-mesh')
+
+        yield {'writer':writer, 'host':host, 'tokens':tokens, 'client':client,
+            'remember':shared_fact, 'readers':{'cyony':reader}, 'grants':{'cyony':grant}}
+    finally:
+        host.project_readers = prior
+        reader.close()
+
+
+def _qualify_native_client(tls_home, shared, tmp_path, *, renewal=False):
     assert importlib.metadata.version('mcp') == '2.3.0'
     _, server, _, home_client = tls_home
     reader = shared['client']()
@@ -191,19 +260,88 @@ mcp_servers:
         path.chmod(0o600)
 
     # Synthetic tokens/key only: production materialization deliberately supplies none.
-    put(private / 'home.json', encoded({
-        'schema': 'onoes-mind/posix-home-credential/v1',
-        'agent_id': 'cyony',
-        'binding_sha256': home_binding_sha256(server.homes['cyony'].binding),
-        'token': home_client().credential_provider(),
-    }))
-    put(private / 'context.json', encoded({
-        'schema': 'onoes-mind/posix-context-credential/v1',
-        'principal_id': reader.principal_id,
-        'binding_sha256': reader.binding_sha256,
-        'token': shared['tokens']['cyony'],
-    }))
-    put(private / 'intent.key', os.urandom(32))
+    home_binding = home_binding_sha256(server.homes['cyony'].binding)
+    if renewal:
+        # Retained OLD custody: same correct binding/schema, poisoned token
+        # strings. These must never be selected by the new renewal profiles.
+        put(private / 'home.json', encoded({
+            'schema': 'onoes-mind/posix-home-credential/v1',
+            'agent_id': 'cyony',
+            'binding_sha256': home_binding,
+            'token': 'retired-synthetic-home-token',
+        }))
+        put(private / 'context.json', encoded({
+            'schema': 'onoes-mind/posix-context-credential/v1',
+            'principal_id': reader.principal_id,
+            'binding_sha256': reader.binding_sha256,
+            'token': 'retired-synthetic-reader-token',
+        }))
+        retained_intent_key = os.urandom(32)
+        put(private / 'intent.key', retained_intent_key)
+        retained_journal = home / 'onoes-mind' / 'cyony' / 'intents' / 'retained-journal.txt'
+        retained_journal.write_bytes(b'Retained old custody intent journal; never rewritten.')
+        retained = {}
+        for name in ('home.json', 'context.json', 'intent.key'):
+            old = private / name
+            retained[str(old)] = (old.read_bytes(), os.stat(old).st_mode)
+        retained[str(retained_journal)] = (
+            retained_journal.read_bytes(),
+            os.stat(retained_journal).st_mode,
+        )
+        assert len(retained) == 4
+
+        from cloud_renewal_install import materialize_renewal_profiles
+        from cloud_renewal_profiles import build_renewal_profiles
+
+        attempt_id = 'synthetic-renewal-qualification'
+        layout = build_renewal_profiles(package, attempt_id=attempt_id)
+
+        def assert_public():
+            # Every original package byte on disk must still match the bundle.
+            for name, raw in package.files.items():
+                if (home / name).read_bytes() != raw:
+                    return False
+            return True
+
+        install_receipt = materialize_renewal_profiles(
+            package,
+            layout,
+            assert_public=assert_public,
+            assert_quiescent=lambda: True,
+        )
+        assert install_receipt['newCustodyEmpty'] is True
+        assert install_receipt['oldCustodyTouched'] is False
+
+        # Valid synthetic custody is delivered ONLY into the fresh renewal
+        # custody directory, with the same profile schemas/binding as baseline.
+        active_private = Path(layout.metadata['custodyDirectory'])
+        put(active_private / 'home.json', encoded({
+            'schema': 'onoes-mind/posix-home-credential/v1',
+            'agent_id': 'cyony',
+            'binding_sha256': home_binding,
+            'token': home_client().credential_provider(),
+        }))
+        put(active_private / 'context.json', encoded({
+            'schema': 'onoes-mind/posix-context-credential/v1',
+            'principal_id': reader.principal_id,
+            'binding_sha256': reader.binding_sha256,
+            'token': shared['tokens']['cyony'],
+        }))
+        put(active_private / 'intent.key', os.urandom(32))
+    else:
+        put(private / 'home.json', encoded({
+            'schema': 'onoes-mind/posix-home-credential/v1',
+            'agent_id': 'cyony',
+            'binding_sha256': home_binding,
+            'token': home_client().credential_provider(),
+        }))
+        put(private / 'context.json', encoded({
+            'schema': 'onoes-mind/posix-context-credential/v1',
+            'principal_id': reader.principal_id,
+            'binding_sha256': reader.binding_sha256,
+            'token': shared['tokens']['cyony'],
+        }))
+        put(private / 'intent.key', os.urandom(32))
     (home / 'owner-backup').mkdir(mode=0o700)
     memories = home / 'memories'
     memories.mkdir(mode=0o700)
@@ -228,10 +366,10 @@ mcp_servers:
     (evidence / 'MATERIALIZED.json').write_bytes(json.dumps(receipt, sort_keys=True).encode())
     (evidence / 'MATERIALIZED.json').chmod(0o600)
 
-    meta = package.descriptor()
+    meta = layout.descriptor() if renewal else package.descriptor()
     request = {
         'home': str(home),
-        'package': meta,
+        'package': package.descriptor(),
         'packagePath': str(bundle),
         'bundleSha256': stamp['sha256'],
         'project': reader.project_id,
@@ -240,6 +378,7 @@ mcp_servers:
         'recordId': record_id,
         'evidence': str(evidence),
         'meta': meta,
+        'renewalAttempt': attempt_id if renewal else None,
         'filePins': {name: sha(raw) for name, raw in package.files.items()},
     }
 
@@ -298,3 +437,31 @@ mcp_servers:
     with pytest.raises(PackageConflict):
         materialize(package)
     assert (home / 'config.yaml').read_bytes() == snapshot
+
+    if renewal:
+        # Every retained OLD custody/intent byte AND mode is untouched, so the
+        # poisoned old paths were never overwritten nor selected by the new
+        # profiles (real auth would have failed on those retired tokens).
+        for path, (raw, mode) in retained.items():
+            observed = os.stat(path)
+            assert observed.st_mode == mode
+            assert Path(path).read_bytes() == raw
+        # The fresh renewal profile files still equal the built layout bytes.
+        for name, raw in layout.files.items():
+            assert (home / name).read_bytes() == raw
+        # The new active synthetic custody remains retained too: no cleanup
+        # beyond the pytest-owned temporary lifecycle.
+        for name in ('home.json', 'context.json', 'intent.key'):
+            fresh = active_private / name
+            assert fresh.is_file()
+            assert os.stat(fresh).st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='native client package is Linux-only')
+def test_qualify_held_real_entry_synthetic_tls(tls_home, shared, tmp_path):
+    _qualify_native_client(tls_home, shared, tmp_path)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='native client package is Linux-only')
+def test_qualify_held_renewal_paths_preserves_retained_custody(tls_home, mesh_shared, tmp_path):
+    _qualify_native_client(tls_home, mesh_shared, tmp_path, renewal=True)

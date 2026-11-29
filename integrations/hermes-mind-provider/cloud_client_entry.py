@@ -270,6 +270,18 @@ def _run_checked(phase,pin,context):
         receipt=read(evidence/'CONFIG-SELECTED.json');api,prepared=switch_plan(plan,package,restore=True)
         result=api.rollback_switch(prepared,receipt,assert_quiescent=held)
         save(evidence/'CONFIG-RESTORED.json',result);return {'verified':True,'originalConfigurationRestored':True}
+    return qualify_selected_profiles(plan,package.descriptor(),held)
+
+
+def qualify_selected_profiles(plan,meta,held):
+    """Qualify the explicitly selected profile metadata under the native hold.
+
+    The caller must already have verified the installed public code, the
+    explicit selected profile bytes/metadata and the source-pinned owner plan.
+    This is a finite qualification, never CLI or activation authority.
+    """
+    require(type(meta) is dict and held() is True)
+    evidence=Path(plan['evidence']);home=Path(plan['home'])
     # Qualify the actual configured provider and dedicated stdio MCP connection.
     require(digest(home/'config.yaml')==plan['selectedConfigurationSha256'])
     module=sys.modules['onoes_mind_provider']
@@ -280,7 +292,7 @@ def _run_checked(phase,pin,context):
     provider=providers[0];provider.initialize('owner-cloud-readonly-qualification',hermes_home=home)
     recalled=json.loads(provider.handle_tool_call('onoes_memory',{'action':'recall','kind':'profile'}))
     require(recalled.get('ok') is True)
-    meta=package.descriptor();query=dict(entry=meta['readerEntry'],profile=meta['readerProfile'],sha256=meta['readerProfileSha256'],
+    query=dict(entry=meta['readerEntry'],profile=meta['readerProfile'],sha256=meta['readerProfileSha256'],
         query=plan['handoffQuery'],recordId=plan['handoffRecordId'],minimumRevision=plan['minimumHandoffRevision'])
     child=subprocess.run([meta['readerPython'],'-I','-B','-c',MCP_CHECK,json.dumps(query)],
         capture_output=True,timeout=50)
