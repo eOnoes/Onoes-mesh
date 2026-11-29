@@ -288,7 +288,8 @@ def approved_inputs(path,pin,authorization):
     plan=read(path);auth=read(authorization)
     require(('legacyCasePolicy' in plan)==('legacyCaseSha256' in auth))
     owner_authorization(plan,pin,auth)
-    require(plan['schema']=='onoes-cloud-install-window/v1' and plan['agentId']=='cyony'
+    require(plan['schema'] in ('onoes-cloud-install-window/v1','onoes-cloud-renewal-window/v1')
+        and plan['agentId']=='cyony'
         and plan['readerPrincipal']=='context-cyony' and plan['sharedProject']=='onoes-mesh'
         and type(plan['modelCalls']) is int and plan['modelCalls']==0
         and plan['maintenanceTask']==TASK)
@@ -298,6 +299,15 @@ def approved_inputs(path,pin,authorization):
     required={Path(__file__).with_name(n) for n in ('cloud_install_entry.py','cloud_install_window.py',
         'cloud_phase_runner.py','cloud_windows_task.py','cloud_source_selection.py','private_mind_route.py')}
     if 'legacyCasePolicy' in plan:required.add(Path(__file__).with_name('cloud_legacy_case_policy.py'))
+    if plan['schema']=='onoes-cloud-renewal-window/v1':
+        # The renewal source cohort requires its exact new helper and renewal
+        # SDK sources pinned before any SDK import; missing pins deny here.
+        required.update(Path(__file__).with_name(n) for n in ('cloud_owner_entry.py','cloud_owner_phase.py',
+            'cloud_renewal.py','cloud_renewal_profiles.py','cloud_renewal_install.py','cloud_custody_delivery.py',
+            'cloud_client_package.py','cloud_client_entry.py','cloud_client_renewal_entry.py',
+            'cloud_curated_transfer.py','portable_owner_switch.py','owner_profile_switch.py',
+            'cloud_gateway_entry.py','cloud_native_gateway.py'))
+        required.update(sdk/'onoes_mind'/n for n in ('enrollment_review.py','enrollment_renewal.py','enrollment_revocation.py'))
     required.update((sdk/'onoes_mind').rglob('*.py'));required.update((sdk/'onoes_mind/migrations').glob('*.sql'))
     core=workspace/'integrations'
     require(plan['core']['rolesPath']==str(core/'mind-recovery-candidate/recall_process_candidate.py')

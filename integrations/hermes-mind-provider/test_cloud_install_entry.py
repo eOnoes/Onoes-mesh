@@ -111,6 +111,7 @@ def test_partial_new_start_cannot_be_retired_without_its_result(tmp_path):
 
 def test_unrecorded_private_credential_cannot_be_treated_as_absent(tmp_path):
     module=window_type();window=module.CombinedWindow.__new__(module.CombinedWindow)
+    window.plan={'schema':'onoes-cloud-install-window/v1'}
     owner=tmp_path/'owner';owner.mkdir();private=tmp_path/'private';private.mkdir();shared=tmp_path/'shared';shared.mkdir()
     (private/'agent-home.dpapi').write_bytes(b'owned unexpected fixture file')
     window.root={'owner':owner};window.owner_body={'privateCustody':str(private),'sharedCustody':str(shared)}
