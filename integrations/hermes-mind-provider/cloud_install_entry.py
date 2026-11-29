@@ -446,7 +446,17 @@ class CombinedWindow:
 
     def materialize_client(self):return self.client('materialize','client-public-materialize')
 
+    def _renewal_mode(self):return self.plan.get('schema')=='onoes-cloud-renewal-window/v1'
+
     def capture_curated(self):
+        if self._renewal_mode():
+            # The canonical home already exists in the renewal child
+            # owner plan; no client capture/export call, native file read,
+            # import or policy creation happens here. File drift stays a
+            # separate preflight/reconcile gate, never automatic ingestion.
+            require(type(self.owner_body['access']['curatedSources']) is list
+                and self.owner_body['access']['curatedSources']==[])
+            return {'verified':True,'curatedCapturePerformed':False,'curatedImported':False}
         receipt=self.client('capture','client-curated-capture')
         raw=self.client('export-curated','client-curated-export');require(type(raw) is bytes
             and hashlib.sha256(raw).hexdigest()==receipt['transportSha256'])
@@ -473,7 +483,35 @@ class CombinedWindow:
             return self.selection.install(self.changes,evidence=self.root['source'],atomic_replace=self.atomic.atomic_replace,
                 assert_quiescent=lambda:self.assert_retired(window))
 
-    def admit_cyony(self):return self.phase.local('owner','admit',label='owner-admit')
+    def _confirmed_renewal(self):
+        """Exact 10-field owner renewal receipt; malformed or partial proof holds.
+
+        Pure receipt validation via the existing strict read(); no token reads,
+        issuance or SDK imports. Two confirmed owner receipts must exist before
+        backup-after/service-start.
+        """
+        receipt=read(self.root['owner']/'RENEWED.json')
+        require(set(receipt)=={'schema','state','attemptId','privateAuthenticated',
+            'sharedAuthenticated','receiptCount','recordsAndCustodyRetained',
+            'curatedImported','modelCalls','remoteDelivery'})
+        require(receipt['schema']=='onoes-cloud-owner-renewal-result/v1')
+        require(receipt['state']=='renewed')
+        require(receipt['attemptId']==self.owner_body['attemptId'])
+        require(receipt['privateAuthenticated'] is True and receipt['sharedAuthenticated'] is True)
+        require(type(receipt['receiptCount']) is int and receipt['receiptCount']==2)
+        require(receipt['recordsAndCustodyRetained'] is True)
+        require(receipt['curatedImported'] is False and receipt['remoteDelivery'] is False)
+        require(type(receipt['modelCalls']) is int and receipt['modelCalls']==0)
+        return True
+
+    def admit_cyony(self):
+        if self._renewal_mode():
+            result=self.phase.local('owner','renew',label='owner-renew')
+            require(type(result) is dict and result.get('verified') is True
+                and result.get('action')=='renew' and result.get('state')=='renewed')
+            require(self._confirmed_renewal() is True)
+            return result
+        return self.phase.local('owner','admit',label='owner-admit')
 
     def backup_after(self):
         result=self.phase.backup('after',label='backup-after');require(result['archiveRehearsal']=='PASS')
@@ -505,12 +543,19 @@ class CombinedWindow:
         return {'verified':True}
 
     def deliver_client(self):
+        if self._renewal_mode():
+            # Confirmed owner renewal receipts gate any SDK/token path in the
+            # renewal window; the unchanged custody/seal/delivery body below
+            # uses the exact same SDK types and binding from the writer profile
+            # with fresh renewal custody paths.
+            require(self._confirmed_renewal() is True)
         from onoes_mind.recall_binding import RecallBinding
         from onoes_mind.agent_home import AgentHomeBinding,WindowsAgentHomeCustody
         from onoes_mind.agent_context import AgentContextBinding
         from onoes_mind.context_host import WindowsReaderCustody
         from onoes_mind.runtime_keys import _crypt
-        require(read(self.root['owner']/'ADMITTED.json')['state']=='admitted')
+        if not self._renewal_mode():
+            require(read(self.root['owner']/'ADMITTED.json')['state']=='admitted')
         # Custody entropy includes the complete enrolled binding, not just the
         # database identity. Reuse the exact native service rows; operator
         # metadata can refer to the same DB with a different review reference.
@@ -564,6 +609,27 @@ class CombinedWindow:
         return {'verified':True}
 
     def revoke_new_access(self):
+        if self._renewal_mode():
+            owner=self.root['owner']
+            if os.path.lexists(owner/'RENEW-ATTEMPT.json'):
+                result=self.phase.local('owner','revoke-renewed',label='owner-renewed-access-revoke')
+                require(type(result) is dict and result.get('verified') is True
+                    and result.get('action')=='revoke-renewed' and result.get('state')=='renewed_access_revoked')
+                receipt=read(owner/'RENEWAL-REVOKED.json')
+                require(set(receipt)=={'schema','state','attemptId','revokedPrincipals',
+                    'recordsAndCustodyRetained','retryAuthorized'})
+                require(receipt['schema']=='onoes-cloud-owner-renewal-revoked/v1'
+                    and receipt['state']=='renewed_access_revoked'
+                    and receipt['attemptId']==self.owner_body['attemptId'])
+                require(type(receipt['revokedPrincipals']) is list
+                    and receipt['revokedPrincipals']==['cyony','context-cyony']
+                    and receipt['recordsAndCustodyRetained'] is True and receipt['retryAuthorized'] is False)
+                return {'verified':True,'newAccessRevoked':True,'recordsAndCustodyRetained':True}
+            require(not any(os.path.lexists(owner/name) for name in
+                ('RENEWED.json','RENEWED-cyony.json','RENEWED-context-cyony.json')))
+            require(not os.path.lexists(Path(self.owner_body['privateCustody'])/'agent-home.dpapi')
+                and not os.path.lexists(Path(self.owner_body['sharedCustody'])/'context-reader.dpapi'))
+            return {'verified':True,'newAccessNeverAttempted':True}
         if (self.root['owner']/'ADMIT-ATTEMPT.json').exists():
             return self.phase.local('owner','revoke',label='owner-new-access-revoke')
         require(not (self.root['owner']/'ADMITTED.json').exists())
