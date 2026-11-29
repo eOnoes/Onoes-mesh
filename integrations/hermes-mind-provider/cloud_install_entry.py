@@ -177,12 +177,29 @@ def _owner_authorization(plan,pin,authorization):
     auth=authorization
     require(type(auth) is dict)
     if plan.get('schema')=='onoes-cloud-renewal-window/v1':
-        require('legacyCasePolicy' not in plan and plan['agentId']=='cyony'
+        # Renewal exec stays held until a future adapter; this only binds the
+        # unchanged canonical legacy policy/accounting to a NEW explicit v3
+        # grant. Two exact forms: no legacyCasePolicy key -> exact 4-key v3;
+        # present key -> descriptor-validated + exact 5-key v3 carrying the
+        # matching legacyCaseSha256. A None/malformed descriptor never falls
+        # back to the 4-key form and a 5-key v3 never validates without a
+        # descriptor. No legacy actor retirement, no old-receipt completion.
+        require(plan['agentId']=='cyony'
             and plan['readerPrincipal']=='context-cyony' and plan['sharedProject']=='onoes-mesh'
             and type(plan['modelCalls']) is int and plan['modelCalls']==0
             and plan['maintenanceTask']==TASK)
-        require(auth=={'schema':'onoes-cloud-install-authorization/v3','owner':'Eddie',
-            'decision':'approve_cyony_existing_home_and_mesh_reader_renewal_window','planSha256':pin})
+        if 'legacyCasePolicy' in plan:
+            descriptor=plan['legacyCasePolicy']
+            require(type(descriptor) is dict
+                and set(descriptor)=={'path','sha256','originalAttempts'}
+                and type(descriptor['sha256']) is str
+                and re.fullmatch('[a-f0-9]{64}',descriptor['sha256']))
+            require(auth=={'schema':'onoes-cloud-install-authorization/v3','owner':'Eddie',
+                'decision':'approve_cyony_existing_home_and_mesh_reader_renewal_window','planSha256':pin,
+                'legacyCaseSha256':descriptor['sha256']})
+        else:
+            require(auth=={'schema':'onoes-cloud-install-authorization/v3','owner':'Eddie',
+                'decision':'approve_cyony_existing_home_and_mesh_reader_renewal_window','planSha256':pin})
         return auth
     if 'legacyCasePolicy' not in plan:
         require(_authorized(auth,plan,pin,False))

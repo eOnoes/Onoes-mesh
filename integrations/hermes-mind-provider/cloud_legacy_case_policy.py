@@ -259,6 +259,26 @@ def _validate_accounting(accounting):
 
 def _validate_authorization(authorization, plan_sha256, policy_sha256):
     _json_safe(authorization)
+    if type(authorization) is dict and authorization.get("schema") == \
+            "onoes-cloud-install-authorization/v3":
+        # Explicit renewal-window grant bound to the SAME unchanged canonical
+        # policy hash. Pure validator only: still needs actual new-plan
+        # validation by the master/NativePhases; not live permission and no
+        # schema translation. The v3 grant never changes the policy, actors,
+        # source pins, residual assumptions or accounting validated elsewhere.
+        _exact_flat_fields(
+            authorization,
+            {
+                "schema": "onoes-cloud-install-authorization/v3",
+                "owner": AUTH_OWNER,
+                "decision": (
+                    "approve_cyony_existing_home_and_mesh_reader_renewal_window"
+                ),
+                "planSha256": plan_sha256,
+                "legacyCaseSha256": policy_sha256,
+            },
+        )
+        return
     _exact_flat_fields(
         authorization,
         {

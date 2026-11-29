@@ -166,21 +166,35 @@ class NativePhases:
     RENEWAL_SCHEMA='onoes-cloud-renewal-window/v1'
 
     def __init__(self,plan,plan_sha256,authorization,evidence):
-        # A NEW renewal plan is never a translated legacy plan: exact 4-key v3 auth,
-        # exact decision, plan-hash bound, and ANY legacyCasePolicy key (including
-        # None) rejects. Old v1/v2 auth never blesses a renewal plan and this helper
-        # is not activation authority; the master still refuses the new schema until
-        # the next separate source slice. Construction performs no operation.
+        # A NEW renewal plan is never a translated legacy plan: exact v3 auth,
+        # exact decision, plan-hash bound. Renewal accepts the SAME two forms as
+        # the master entry: no legacyCasePolicy key -> exact 4-key v3; present
+        # key -> descriptor-validated + exact 5-key v3 with matching
+        # legacyCaseSha256. This explicit extension preserves the completion
+        # proof/_test_accounting requirements; it is not a guard bypass and no
+        # unknown actor is retired. Old v1/v2 auth never blesses a renewal plan
+        # and this helper is not activation authority; the master still refuses
+        # the new schema until the next separate source slice. Construction
+        # performs no operation and reads no policy file.
         self.renewal=False
         try:
             if type(plan) is dict and plan.get('schema')==self.RENEWAL_SCHEMA:
-                # New mode only: exact 4-key v3 auth, hash-bound, no translation of
-                # old auth and no legacy descriptor keys at all (including None).
+                # New mode only: hash-bound v3, either the exact 4-key form or
+                # the exact 5-key form bound to a validated descriptor.
                 self.renewal=True
                 require(type(plan_sha256) is str and re.fullmatch('[a-f0-9]{64}',plan_sha256)
-                    and type(authorization) is dict
-                    and 'legacyCasePolicy' not in plan
-                    and authorization=={'schema':'onoes-cloud-install-authorization/v3','owner':'Eddie',
+                    and type(authorization) is dict)
+                if 'legacyCasePolicy' in plan:
+                    descriptor=plan['legacyCasePolicy']
+                    require(type(descriptor) is dict
+                        and set(descriptor)=={'path','sha256','originalAttempts'}
+                        and type(descriptor['sha256']) is str
+                        and re.fullmatch('[a-f0-9]{64}',descriptor['sha256'])
+                        and authorization=={'schema':'onoes-cloud-install-authorization/v3','owner':'Eddie',
+                            'decision':'approve_cyony_existing_home_and_mesh_reader_renewal_window',
+                            'planSha256':plan_sha256,'legacyCaseSha256':descriptor['sha256']})
+                else:
+                    require(authorization=={'schema':'onoes-cloud-install-authorization/v3','owner':'Eddie',
                         'decision':'approve_cyony_existing_home_and_mesh_reader_renewal_window','planSha256':plan_sha256})
             else:
                 # Mirror the master entry owner_authorization contract exactly. No legacyCasePolicy key
