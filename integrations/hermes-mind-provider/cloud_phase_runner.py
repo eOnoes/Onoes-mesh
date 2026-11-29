@@ -158,36 +158,68 @@ class NativePhases:
     GATEWAY=('stop','verify-stopped','release','verify-running','rehold','verify-rollback-stopped',
         'release-original','verify-original-running')
     CLIENT=('materialize','capture','export-curated','deliver','select','restore','qualify-held','qualify-original-held')
+    # Renewal-window plan schema (separate source slice). Only these client phases
+    # route through the renewal client entry; 'qualify-original-held' alone uses the
+    # ORIGINAL pinned client entry as read-only original-config verification after
+    # rollback. This is not an old enrollment retry and never a phase fallback.
+    RENEWAL_CLIENT=('materialize','deliver','select','qualify-held','restore')
+    RENEWAL_SCHEMA='onoes-cloud-renewal-window/v1'
 
     def __init__(self,plan,plan_sha256,authorization,evidence):
-        # Mirror the master entry owner_authorization contract exactly. No legacyCasePolicy key
-        # keeps the old strict v1 form; a present descriptor demands an explicit hash-bound v2.
-        # A null/malformed descriptor never falls back to v1 and v2 is never forged into v1.
-        # Construction performs no operation; the entry still owns full pinned case/attempt checks.
+        # A NEW renewal plan is never a translated legacy plan: exact 4-key v3 auth,
+        # exact decision, plan-hash bound, and ANY legacyCasePolicy key (including
+        # None) rejects. Old v1/v2 auth never blesses a renewal plan and this helper
+        # is not activation authority; the master still refuses the new schema until
+        # the next separate source slice. Construction performs no operation.
+        self.renewal=False
         try:
-            require(type(plan) is dict and type(plan_sha256) is str
-                and re.fullmatch('[a-f0-9]{64}',plan_sha256) and type(authorization) is dict)
-            if 'legacyCasePolicy' not in plan:
-                require(authorization=={'schema':'onoes-cloud-install-authorization/v1','owner':'Eddie',
-                    'decision':'approve_cyony_private_home_and_mesh_reader','planSha256':plan_sha256})
+            if type(plan) is dict and plan.get('schema')==self.RENEWAL_SCHEMA:
+                # New mode only: exact 4-key v3 auth, hash-bound, no translation of
+                # old auth and no legacy descriptor keys at all (including None).
+                self.renewal=True
+                require(type(plan_sha256) is str and re.fullmatch('[a-f0-9]{64}',plan_sha256)
+                    and type(authorization) is dict
+                    and 'legacyCasePolicy' not in plan
+                    and authorization=={'schema':'onoes-cloud-install-authorization/v3','owner':'Eddie',
+                        'decision':'approve_cyony_existing_home_and_mesh_reader_renewal_window','planSha256':plan_sha256})
             else:
-                descriptor=plan['legacyCasePolicy']
-                require(type(descriptor) is dict and set(descriptor)=={'path','sha256','originalAttempts'}
-                    and type(descriptor['sha256']) is str and re.fullmatch('[a-f0-9]{64}',descriptor['sha256'])
-                    and authorization=={'schema':'onoes-cloud-install-authorization/v2','owner':'Eddie',
-                        'decision':'approve_cyony_private_home_and_mesh_reader_with_exact_legacy_case_policy',
-                        'planSha256':plan_sha256,'legacyCaseSha256':descriptor['sha256']})
+                # Mirror the master entry owner_authorization contract exactly. No legacyCasePolicy key
+                # keeps the old strict v1 form; a present descriptor demands an explicit hash-bound v2.
+                # A null/malformed descriptor never falls back to v1 and v2 is never forged into v1.
+                # Construction performs no operation; the entry still owns full pinned case/attempt checks.
+                require(type(plan) is dict and type(plan_sha256) is str
+                    and re.fullmatch('[a-f0-9]{64}',plan_sha256) and type(authorization) is dict)
+                if 'legacyCasePolicy' not in plan:
+                    require(authorization=={'schema':'onoes-cloud-install-authorization/v1','owner':'Eddie',
+                        'decision':'approve_cyony_private_home_and_mesh_reader','planSha256':plan_sha256})
+                else:
+                    descriptor=plan['legacyCasePolicy']
+                    require(type(descriptor) is dict and set(descriptor)=={'path','sha256','originalAttempts'}
+                        and type(descriptor['sha256']) is str and re.fullmatch('[a-f0-9]{64}',descriptor['sha256'])
+                        and authorization=={'schema':'onoes-cloud-install-authorization/v2','owner':'Eddie',
+                            'decision':'approve_cyony_private_home_and_mesh_reader_with_exact_legacy_case_policy',
+                            'planSha256':plan_sha256,'legacyCaseSha256':descriptor['sha256']})
+                # The original master still rejects the renewal schema until the next separate slice.
+                require(plan.get('schema')!='onoes-cloud-renewal-window/v1')
         except (AttributeError,TypeError,KeyError,IndexError):
+            self.renewal=False
             raise PhaseTransportHeld('Exact native phase is unconfirmed; preserve original receipts') from None
         # The enclosing entry checks the raw master-plan SHA. This helper also
         # refuses a broader identity, scope or task regardless of child inputs.
-        require(plan.get('schema')=='onoes-cloud-install-window/v1' and plan.get('agentId')=='cyony'
+        require(plan.get('schema') in ('onoes-cloud-install-window/v1',self.RENEWAL_SCHEMA)
+            and plan.get('agentId')=='cyony'
             and plan.get('readerPrincipal')=='context-cyony' and plan.get('sharedProject')=='onoes-mesh'
             and plan.get('modelCalls')==0 and plan.get('maintenanceTask')=='ONOes Mesh Workroom Recovery')
+        # New mode demands a strict int zero; bool or any other modelCalls value denies.
+        if self.renewal:require(type(plan.get('modelCalls')) is int and plan.get('modelCalls')==0)
         self.plan=plan;self.evidence=Path(evidence)
 
     def local(self,kind,phase,*,label):
-        require(kind in ('windows','owner') and phase in (self.WINDOWS if kind=='windows' else ('admit','revoke')))
+        # Renewal owner phases are strictly separate: renew/revoke-renewed only in
+        # new mode, admit/revoke only in old mode. No fallback, and the exact
+        # pinned owner entry and its command recipe stay unchanged in both modes.
+        owner_phases=('renew','revoke-renewed') if self.renewal else ('admit','revoke')
+        require(kind in ('windows','owner') and phase in (self.WINDOWS if kind=='windows' else owner_phases))
         value=self.plan[kind]
         expected='cloud_windows_entry.py' if kind=='windows' else 'cloud_owner_entry.py'
         entry=Path(value['entryPath']);python=Path(self.plan['python'])
@@ -238,8 +270,18 @@ class NativePhases:
         return result
 
     def remote(self,kind,phase,*,label,stdin=None):
-        require(kind in ('gateway','client') and phase in (self.GATEWAY if kind=='gateway' else self.CLIENT)
-            and (stdin is None or (kind=='client' and phase=='deliver' and len(stdin)<=8192)))
+        # New mode: only the five renewal client phases use the renewal client
+        # entry; exactly 'qualify-original-held' routes to the ORIGINAL pinned
+        # client entry (read-only original-config verification after rollback).
+        # capture/export-curated are disallowed in new mode; old mode keeps its
+        # full whitelist and original client descriptor unchanged.
+        if self.renewal:
+            client_phases=self.RENEWAL_CLIENT+('qualify-original-held',)
+            require(kind in ('gateway','client') and phase in (self.GATEWAY if kind=='gateway' else client_phases)
+                and not (kind=='client' and phase in ('capture','export-curated')))
+        else:
+            require(kind in ('gateway','client') and phase in (self.GATEWAY if kind=='gateway' else self.CLIENT))
+        require(stdin is None or (kind=='client' and phase=='deliver' and len(stdin)<=8192))
         remote=self.plan['remote'];value=remote[kind];ssh=remote['sshArgv']
         require(type(ssh) is list and ssh[-1]=='root@100.106.29.72'
             and re.fullmatch('[a-f0-9]{64}',remote['containerId'])
@@ -253,7 +295,17 @@ class NativePhases:
             'ClearAllForwardings=yes','PasswordAuthentication=no','KbdInteractiveAuthentication=no',
             'IdentityAgent=none','IdentitiesOnly=yes','PreferredAuthentications=publickey','UpdateHostKeys=no'}<=options
             and '-T' in ssh and '-i' in ssh and not any(a in ssh for a in ('-n','-L','-R','-D','-A','-X','-Y','-tt')))
-        entry=value['entryPath'];expected='cloud_gateway_entry.py' if kind=='gateway' else 'cloud_client_entry.py'
+        if kind=='gateway':expected='cloud_gateway_entry.py'
+        elif self.renewal and phase=='qualify-original-held':
+            # Separately fixed descriptor: only this exact phase selects the
+            # ORIGINAL client entry; no caller entry override, no other phase.
+            # The whole descriptor (entry, plan hash, auth) swaps here, and
+            # entryPath is read AFTER the swap so the new client basename never
+            # validates the original route and vice versa.
+            value=remote['originalClient'];expected='cloud_client_entry.py'
+        elif self.renewal:expected='cloud_client_renewal_entry.py'
+        else:expected='cloud_client_entry.py'
+        entry=value['entryPath']
         require(entry.startswith('/opt/data/') and Path(entry).name==expected
             and re.fullmatch('[a-f0-9]{64}',value['planSha256']))
         command=shlex.join(['docker','exec','--user','10000:10000','-i',remote['containerId'],remote['python'],
