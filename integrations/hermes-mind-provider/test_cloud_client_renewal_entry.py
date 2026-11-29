@@ -42,13 +42,19 @@ import cloud_renewal_install
 from hermes_cli.config import atomic_config_write
 import hermes_yaml as yaml
 sha=package_api.sha
+PINNED_NAMES=list(entry.PINNED);NAMES_ITEMS=[('MEMORY.md',b'already imported owner memory\n'),('USER.md',b'already imported owner profile\n')]
 layout=profiles.build_renewal_profiles(package,attempt_id='synthetic-cold-client')
 meta=layout.descriptor();evidence=home/'owner-evidence';evidence.mkdir(mode=0o700)
 original=b'model: existing-cloud-model\nmemory: {memory_enabled: true, user_profile_enabled: true}\nmcp_servers: {blender: {command: existing-blender-server}}\n'
 config=home/'config.yaml';config.write_bytes(original);config.chmod(0o600)
+def source_pin(name):return sha((Path(r['integration'])/name).read_bytes())
+memories=home/'memories';memories.mkdir(mode=0o700);baseline={}
+for name,text in NAMES_ITEMS:
+    saved=memories/name;saved.write_bytes(text);saved.chmod(0o600);baseline[name]={'sha256':sha(text),'bytes':len(text)}
 plan={'home':str(home),'evidence':str(evidence),'renewalAttemptId':meta['attemptId'],
     'configurationBeforeSha256':sha(original),'selectedConfigurationSha256':'0'*64,
-    'gateway':{'sha256':'b'*64},'executors':{'portable_owner_switch.py':sha((Path(r['integration'])/'portable_owner_switch.py').read_bytes())}}
+    'gateway':{'sha256':'b'*64},'nativeBaseline':baseline,
+    'executors':{n:source_pin(n) for n in PINNED_NAMES}|{'portable_owner_switch.py':source_pin('portable_owner_switch.py')}}
 gate={'releasePins':{}};held_calls=[]
 def held():held_calls.append(1);return True
 gateway=SimpleNamespace(operation_scope=lambda *_:contextlib.nullcontext())
@@ -66,7 +72,39 @@ if mode=='early-restore':
     result=phase('restore');assert result['originalConfigurationAlreadySelected'] is True
     assert not Path(meta['root']).exists();assert config.read_bytes()==original;untouched()
     print(json.dumps({'passed':True,'earlyRestoreWithoutFreshFiles':True}));raise SystemExit(0)
+if mode in ('drift-before','drift-before-qualify'):
+    drift=home/'memories'/('MEMORY.md' if mode=='drift-before' else 'USER.md')
+    if mode=='drift-before':
+        drift.write_bytes(drift.read_bytes()+b'mutated after canonical import\n');drift.chmod(0o600)
+        try:phase('materialize')
+        except entry.ClientHeld:pass
+        else:raise AssertionError('native drift reached materialization')
+        assert not (evidence/'RENEWAL-MATERIALIZE-ATTEMPT.json').exists()
+        assert not (evidence/'NATIVE-BASELINE-MATERIALIZE.json').exists()
+        assert not Path(meta['root']).exists();assert config.read_bytes()==original;untouched()
+        assert phase('restore')['originalConfigurationAlreadySelected'] is True
+        assert not (evidence/'NATIVE-BASELINE-MATERIALIZE.json').exists();untouched()
+        print(json.dumps({'passed':True,'nativeDriftHeldBeforeMaterialize':True,'restoreIndependent':True}));raise SystemExit(0)
+if mode=='drift-before-qualify':
+    def forbidden(*_):raise AssertionError('provider delegation reached after native drift')
+    core.qualify_selected_profiles=forbidden
+def baseline_receipt(name):
+    saved=entry.read(evidence/name)
+    assert set(saved)=={'schema','verified','sources','nativeContentsReturned','canonicalImportPerformed','writesPerformed'}
+    assert saved['schema']=='onoes-cloud-native-baseline/v1'
+    assert saved['verified'] is True and saved['nativeContentsReturned'] is False
+    assert saved['canonicalImportPerformed'] is False and saved['writesPerformed'] is False
+    assert set(saved['sources'])=={n for n,_ in NAMES_ITEMS}
+    for source_name,text in NAMES_ITEMS:
+        source=saved['sources'][source_name]
+        assert set(source)=={'sha256','bytes','identity'}
+        assert source['sha256']==plan['nativeBaseline'][source_name]['sha256']
+        assert source['bytes']==plan['nativeBaseline'][source_name]['bytes']==len(text)
+        assert len(source['identity'])==4 and all(type(i) is int and type(i) is not bool for i in source['identity'])
+        assert text.decode() not in json.dumps(saved)
+    return saved
 assert phase('materialize')['credentialsCreated'] is False
+baseline_receipt('NATIVE-BASELINE-MATERIALIZE.json')
 if mode=='bad-receipt':
     path=evidence/'RENEWAL-MATERIALIZED.json';receipt=entry.read(path);receipt['newCustodyEmpty']=1
     path.write_text(json.dumps(receipt));path.chmod(0o600)
@@ -109,6 +147,21 @@ if mode=='missing-ack':
     assert config.read_bytes()==before and snapshot(Path(meta['root']))==fresh_before
     assert preserved.is_file() and not (evidence/'RENEWAL-CONFIG-RESTORED.json').exists();untouched()
     print(json.dumps({'passed':True,'missingAckHeld':True,'selectedConfigurationRetained':True}));raise SystemExit(0)
+if mode=='drift-before-qualify':
+    drift.write_bytes(drift.read_bytes()+b'mutated after canonical import\n');drift.chmod(0o600)
+    selected_before=snapshot(Path(meta['root']));config_before=config.read_bytes()
+    try:phase('qualify-held')
+    except entry.ClientHeld:pass
+    else:raise AssertionError('native drift reached held qualification')
+    assert not (evidence/'NATIVE-BASELINE-QUALIFY-HELD.json').exists()
+    assert config.read_bytes()==config_before and snapshot(Path(meta['root']))==selected_before
+    assert not any(home.rglob('NATIVE-BASELINE-QUALIFY-HELD.json'))
+    assert phase('restore')['originalConfigurationRestored'] is True
+    assert yaml.safe_load(config.read_text())==yaml.safe_load(original)
+    assert Path(selected['backup_path']).read_bytes()==original
+    assert not (evidence/'NATIVE-BASELINE-QUALIFY-HELD.json').exists();untouched()
+    print(json.dumps({'passed':True,'nativeDriftHeldBeforeQualify':True,
+        'restoreIndependent':True,'providerDelegationReached':False}));raise SystemExit(0)
 captured=[];original_qualify=core.qualify_selected_profiles
 def qualify(p,descriptor,callback):
     assert p is plan and descriptor==layout.descriptor() and callback() is True
@@ -117,6 +170,7 @@ core.qualify_selected_profiles=qualify
 try:assert phase('qualify-held')['delegationOnly'] is True
 finally:core.qualify_selected_profiles=original_qualify
 assert captured==[True]
+baseline_receipt('NATIVE-BASELINE-QUALIFY-HELD.json')
 fresh_before=snapshot(Path(meta['root']))
 assert phase('restore')['originalConfigurationRestored'] is True
 assert yaml.safe_load(config.read_text())==yaml.safe_load(original)
@@ -127,7 +181,7 @@ print(json.dumps({'passed':True,'configRestored':True,'oldCustodyRetained':True,
 """
 
 
-@pytest.mark.parametrize('mode',['positive','early-restore','bad-receipt','missing-ack'])
+@pytest.mark.parametrize('mode',['positive','early-restore','bad-receipt','missing-ack','drift-before','drift-before-qualify'])
 def test_actual_file_config_phases_under_injected_window(installed,recorded_install,tmp_path,mode):
     package,args=installed;home=Path(package.home)
     receipt=recorded_install[package.home]

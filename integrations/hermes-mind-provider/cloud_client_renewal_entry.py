@@ -10,7 +10,8 @@ from pathlib import Path
 PHASES=('materialize','deliver','select','qualify-held','restore')
 PINNED=('cloud_client_entry.py','cloud_gateway_entry.py','cloud_native_gateway.py',
     'cloud_client_package.py','cloud_renewal_profiles.py','cloud_renewal_install.py',
-    'cloud_custody_delivery.py','portable_owner_switch.py','owner_profile_switch.py')
+    'cloud_custody_delivery.py','portable_owner_switch.py','owner_profile_switch.py',
+    'cloud_curated_transfer.py')
 
 class ClientHeld(RuntimeError):pass
 
@@ -154,6 +155,16 @@ def _run_checked(phase,pin,context):
     # prove that the original configuration was never changed.
     if phase=='restore' and digest(home/'config.yaml')==plan['configurationBeforeSha256']:
         held();return {'verified':True,'originalConfigurationAlreadySelected':True}
+    if phase in ('materialize','qualify-held'):
+        # Native drift since the canonical import is denied before any attempt,
+        # new profile or provider delegation. Receipt metadata only; restore stays independent.
+        transfer=load('cloud_curated_transfer.py',plan['executors']['cloud_curated_transfer.py'])
+        try:baseline=transfer.verify_native_baseline(home,
+            expected_sources=plan['nativeBaseline'],assert_quiescent=held)
+        except transfer.TransferHold:raise ClientHeld(
+            'Cloud client operation is unconfirmed; preserve the original window') from None
+        save(evidence/'NATIVE-BASELINE-MATERIALIZE.json' if phase=='materialize'
+            else evidence/'NATIVE-BASELINE-QUALIFY-HELD.json',baseline)
     attempt={'planSha256':pin,'automaticRetry':False,'attemptId':plan['renewalAttemptId']}
     if phase=='materialize':
         save(evidence/'RENEWAL-MATERIALIZE-ATTEMPT.json',attempt)
