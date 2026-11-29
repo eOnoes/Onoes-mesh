@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 from types import MappingProxyType
 
@@ -128,3 +129,47 @@ def stage(snapshot,destination,home_binding):
         private(folder/name,'file')
     return prepare_curated_import(home_binding,hermes_home=root,
         expected_sha256={n:sha(v) for n,v in snapshot.files.items()})
+
+
+def verify_native_baseline(home,*,expected_sources,assert_quiescent):
+    """Metadata-only drift check against the already imported owner-reviewed baseline.
+
+    Compare only the two fixed native files' current SHA and length to the
+    baseline the owner already imported. Never reimport, return or store native
+    text, scan other files, or treat historical inode identity as a prerequisite:
+    a same-bytes atomic replacement yields a new current inode and still matches.
+    Stability during the read is required, under a held gateway.
+    """
+    require(callable(assert_quiescent) and assert_quiescent()is True)
+    require(type(expected_sources) is dict and set(expected_sources)==set(NAMES))
+    for value in expected_sources.values():
+        require(type(value) is dict and set(value)=={'sha256','bytes'}
+            and type(value['bytes']) is int and not isinstance(value['bytes'],bool)
+            and 0<=value['bytes']<=8195
+            and type(value['sha256']) is str
+            and re.fullmatch(r'[0-9a-f]{64}',value['sha256']) is not None)
+    require(sum(v['bytes'] for v in expected_sources.values())<=7000)
+    # Validate all baseline metadata before touching the native files.
+    home=Path(home)
+    roots=[private(p,'directory',source=True) for p in (home,home/'memories')]
+    sources={}
+    for name in NAMES:
+        path=home/'memories'/name;before=private(path,'file',source=True)
+        flags=os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_CLOEXEC',0)
+        fd=os.open(str(path),flags)
+        # os.fdopen owns the descriptor; never close it twice.
+        with os.fdopen(fd,'rb') as stream:
+            require(identity(os.fstat(stream.fileno()))==identity(before))
+            raw=stream.read(8196)
+            require(identity(os.fstat(stream.fileno()))==identity(before))
+        after=private(path,'file',source=True)
+        require(identity(after)==identity(before) and len(raw)<=8195)
+        current=identity(after)
+        require(sha(raw)==expected_sources[name]['sha256'] and len(raw)==expected_sources[name]['bytes'])
+        sources[name]={'sha256':sha(raw),'bytes':len(raw),'identity':list(current)}
+    require([identity(private(p,'directory',source=True))[:2] for p in (home,home/'memories')]
+        ==[identity(i)[:2] for i in roots])
+    require(assert_quiescent()is True)
+    # Metadata-only receipt: no native bytes or text, no ledger/key/enrollment work.
+    return {'schema':'onoes-cloud-native-baseline/v1','verified':True,'sources':sources,
+        'nativeContentsReturned':False,'canonicalImportPerformed':False,'writesPerformed':False}
