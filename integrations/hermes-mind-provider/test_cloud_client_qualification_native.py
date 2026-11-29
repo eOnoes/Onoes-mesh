@@ -296,38 +296,61 @@ mcp_servers:
         attempt_id = 'synthetic-renewal-qualification'
         layout = build_renewal_profiles(package, attempt_id=attempt_id)
 
-        def assert_public():
-            # Every original package byte on disk must still match the bundle.
-            for name, raw in package.files.items():
-                if (home / name).read_bytes() != raw:
-                    return False
-            return True
+        from cloud_custody_delivery import (
+            provision_renewal, verify_public_files, RenewalDeliveryHeld,
+        )
 
         install_receipt = materialize_renewal_profiles(
             package,
             layout,
-            assert_public=assert_public,
+            assert_public=lambda: verify_public_files(package),
             assert_quiescent=lambda: True,
         )
         assert install_receipt['newCustodyEmpty'] is True
         assert install_receipt['oldCustodyTouched'] is False
 
-        # Valid synthetic custody is delivered ONLY into the fresh renewal
-        # custody directory, with the same profile schemas/binding as baseline.
+        # Exercise the real fresh-only delivery primitive before actual native
+        # provider + dedicated stdio MCP qualification. Tokens are fixture-only.
         active_private = Path(layout.metadata['custodyDirectory'])
-        put(active_private / 'home.json', encoded({
-            'schema': 'onoes-mind/posix-home-credential/v1',
-            'agent_id': 'cyony',
-            'binding_sha256': home_binding,
-            'token': home_client().credential_provider(),
-        }))
-        put(active_private / 'context.json', encoded({
-            'schema': 'onoes-mind/posix-context-credential/v1',
-            'principal_id': reader.principal_id,
-            'binding_sha256': reader.binding_sha256,
-            'token': shared['tokens']['cyony'],
-        }))
-        put(active_private / 'intent.key', os.urandom(32))
+        fresh_args = dict(
+            home_token=home_client().credential_provider(),
+            reader_token=shared['tokens']['cyony'],
+            intent_key=os.urandom(32),
+        )
+        delivery = provision_renewal(package, layout, install_receipt, **fresh_args)
+        assert set(delivery) == {
+            'schema', 'agentId', 'readerPrincipal', 'attemptId',
+            'publicManifestSha256', 'profileManifestSha256', 'files',
+            'sdkReadbackVerified', 'configChanged', 'modelCalls',
+            'credentialsPrinted', 'oldCustodyTouched',
+        }
+        assert delivery['schema'] == 'onoes-cloud-renewal-custody-delivery/v1'
+        assert delivery['agentId'] == 'cyony'
+        assert delivery['readerPrincipal'] == 'context-cyony'
+        assert delivery['attemptId'] == attempt_id
+        assert delivery['publicManifestSha256'] == layout.metadata['publicManifestSha256']
+        assert delivery['profileManifestSha256'] == layout.metadata['profileManifestSha256']
+        assert delivery['sdkReadbackVerified'] is True
+        assert delivery['modelCalls'] == 0
+        for flag in ('configChanged', 'credentialsPrinted', 'oldCustodyTouched'):
+            assert delivery[flag] is False
+        fresh_before = {
+            p.name: (p.read_bytes(), os.stat(p).st_mode)
+            for p in active_private.iterdir()
+        }
+        assert set(fresh_before) == {'home.json', 'context.json', 'intent.key'}
+        assert all(mode & 0o777 == 0o600 for _, mode in fresh_before.values())
+        assert delivery['files'] == {name: sha(raw) for name, (raw, _) in fresh_before.items()}
+        serialized = json.dumps(delivery)
+        for key in ('home_token', 'reader_token'):
+            assert fresh_args[key] not in serialized
+        assert fresh_args['intent_key'].hex() not in serialized
+        with pytest.raises(RenewalDeliveryHeld):
+            provision_renewal(package, layout, install_receipt, **fresh_args)
+        assert {
+            p.name: (p.read_bytes(), os.stat(p).st_mode)
+            for p in active_private.iterdir()
+        } == fresh_before
     else:
         put(private / 'home.json', encoded({
             'schema': 'onoes-mind/posix-home-credential/v1',
