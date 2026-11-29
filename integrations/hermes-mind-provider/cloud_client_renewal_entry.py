@@ -206,8 +206,11 @@ if __name__=='__main__':
         print(json.dumps(run(*sys.argv[1:]),sort_keys=True),flush=True)
     except Exception as error:
         print('Cloud renewal client held; preserve custody and receipts. Do not repeat.',file=sys.stderr)
-        print(json.dumps({'errorType':type(error).__name__,'frames':[
-            {'file':Path(f.filename).name,'function':f.name,'line':f.lineno}
-            for f in traceback.extract_tb(error.__traceback__)[-12:]],
+        # Keep only this entry's own operation callsite frames; external SDK or
+        # stdlib filenames, functions and private paths never reach the payload.
+        # No extra filesystem resolve/read happens inside this handler.
+        own=[{'file':Path(f.filename).name,'function':f.name,'line':f.lineno}
+            for f in traceback.extract_tb(error.__traceback__) if Path(f.filename).name==Path(__file__).name]
+        print(json.dumps({'errorType':type(error).__name__,'frames':own[-12:],
             'messagesAndLocalsExcluded':True}),file=sys.stderr)
         raise SystemExit(1)

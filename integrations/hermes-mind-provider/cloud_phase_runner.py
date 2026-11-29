@@ -39,7 +39,7 @@ FAILURE_METADATA_ERROR_TYPES=('GatewayHeld','EntryHeld','RuntimeError','ValueErr
     'OwnerHeld','ImportError','ModuleNotFoundError','ClientHeld')
 FAILURE_METADATA_FRAME_KEYS=('file','function','line')
 FAILURE_METADATA_FRAME_FILES=('cloud_gateway_entry.py','cloud_native_gateway.py','service_manager.py',
-    'cloud_owner_entry.py','cloud_client_entry.py')
+    'cloud_owner_entry.py','cloud_client_entry.py','cloud_client_renewal_entry.py')
 FAILURE_METADATA_FRAME_FUNCTIONS=('main','run_phase','_run_phase','quiesce_and_stop','release_and_start',
     'resume_stopped','assert_stopped','identity','_snapshot','_drained','_owned_marker','_fields','_sources',
     'require','stop','_run_svc','_write_gateway_desired_state')
@@ -54,6 +54,16 @@ FAILURE_METADATA_OWNER_FRAME_FUNCTIONS=('<module>','run','approved_inputs','read
 FAILURE_METADATA_CLIENT_ENTRY_BASENAMES=('cloud_client_entry.py',)
 FAILURE_METADATA_CLIENT_FRAME_FUNCTIONS=('<module>','run','_run_checked','approved','installed',
     'private_read','read','save','load','_reuse_public_materialization','switch_plan','require')
+# File-specific renewal-client allowance only: the pinned renewal entry's own
+# top-level handler frames. These names never join the shared global list nor
+# the owner/old-client lists, and no other file may use them.
+FAILURE_METADATA_RENEWAL_ENTRY_BASENAMES=('cloud_client_renewal_entry.py',)
+FAILURE_METADATA_RENEWAL_FRAME_FUNCTIONS=('<module>','require','sha','digest','private_read','read','save',
+    'load','switch_plan','approved','materialized','delivered','_run_checked','run')
+# Fixed safe renewal error names, allowed ONLY when EVERY frame belongs to the
+# renewal entry basename. They are deliberately NOT appended to the legacy
+# FAILURE_METADATA_ERROR_TYPES list; the second tuple is parsed separately.
+FAILURE_METADATA_RENEWAL_ERROR_TYPES=('RenewalDeliveryHeld','PackageConflict')
 
 
 def _reject_duplicate_keys(pairs):
@@ -70,7 +80,11 @@ def _valid_failure_frame(frame):
     function=frame['function']
     # Owner frames are validated as a file-specific set BEFORE the existing
     # gateway logic, so no owner name ever widens the global gateway list.
-    if frame['file'] in FAILURE_METADATA_OWNER_ENTRY_BASENAMES:
+    if frame['file'] in FAILURE_METADATA_RENEWAL_ENTRY_BASENAMES:
+        # Renewal frames are validated as a file-specific set BEFORE the old
+        # client/gateway fallback: renewal names never widen any other list.
+        if function not in FAILURE_METADATA_RENEWAL_FRAME_FUNCTIONS:return False
+    elif frame['file'] in FAILURE_METADATA_OWNER_ENTRY_BASENAMES:
         if function not in FAILURE_METADATA_OWNER_FRAME_FUNCTIONS:return False
     elif frame['file'] in FAILURE_METADATA_CLIENT_ENTRY_BASENAMES:
         # Client frames are likewise a file-specific set BEFORE the gateway
@@ -106,10 +120,18 @@ def parse_failure_metadata(stderr):
         except (ValueError,RecursionError):continue
         if type(candidate) is not dict or set(candidate)!=set(FAILURE_METADATA_KEYS):continue
         if candidate['messagesAndLocalsExcluded'] is not True:continue
-        if candidate['errorType'] not in FAILURE_METADATA_ERROR_TYPES:continue
+        # Existing legacy names first, then the separate fixed renewal tuple; an
+        # unknown name stays None either way.
+        if (candidate['errorType'] not in FAILURE_METADATA_ERROR_TYPES
+            and candidate['errorType'] not in FAILURE_METADATA_RENEWAL_ERROR_TYPES):continue
         frames=candidate['frames']
         if type(frames) is not list or not 1<=len(frames)<=FAILURE_METADATA_MAX_FRAMES:continue
         if not all(_valid_failure_frame(f) for f in frames):continue
+        # A renewal-only error name is trusted ONLY when every frame belongs to
+        # the exact renewal entry basename; any old client/gateway/owner frame or
+        # a mixed frame set yields None. Old error types keep old behaviour.
+        if (candidate['errorType'] in FAILURE_METADATA_RENEWAL_ERROR_TYPES
+            and not all(f['file'] in FAILURE_METADATA_RENEWAL_ENTRY_BASENAMES for f in frames)):continue
         found.append({'errorType':candidate['errorType'],
             'messagesAndLocalsExcluded':True,
             'frames':[dict(f) for f in frames]})
