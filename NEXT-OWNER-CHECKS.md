@@ -1,6 +1,6 @@
 # Remaining owner checks
 
-## Current owner checks · November 27, 2026
+## Current owner checks · November 29, 2026
 
 Current phase: Relay for Echo/Nims, and Onoes-Mind for Echo/Nims/Cyony. Eddie's phone and Echo's PC come first. Tripp is explicitly deferred. Workroom, Rook, Inference, the eight old holds and orchestration stay parked. No restart or quiet window is requested now.
 
@@ -9,13 +9,13 @@ Current phase: Relay for Echo/Nims, and Onoes-Mind for Echo/Nims/Cyony. Eddie's 
 | Phone · Relay | Project chats accepted; new layout feel/keyboard pending | Open [Relay](https://emitchell.tail8c4a75.ts.net:8453/#relay). Right badge chooses an agent; left menu shows Saved chats for ordinary agents and Nims's native conversations. Scroll up/use the down-arrow and try typing without sending to check keyboard movement. Keep Codex desktop running. |
 | Phone · Echo chat | Already accepted | Send, reply, reload and separate older history passed. Do not repeat. Echo uses its private Mind home and the scoped shared project reader. |
 | Mind screen (optional) | Shared handoff check passed | [Open Mind](https://emitchell.tail8c4a75.ts.net:8453/#mind) if useful. No repeat of that check is needed. |
-| Cyony · Relay phone | Already accepted | Relay reply and reload on the phone passed. Do not repeat. The private Mind connection for Cyony remains OFF behind the strict original completion-proof gate; no cloud Mind activation is claimed. |
+| Cyony · Relay phone | Already accepted | Relay reply and reload on the phone passed. Do not repeat. The earlier scoped admission and native curated import completed; that access was later revoked and the gateway restored, while imported records, history and old custody are retained. Current private-home/shared-reader access is OFF and no fresh live activation is accepted. |
 
 The Relay Nims chats are native project chats installed in Relay, using this existing Codex project. The hosted browser checks at phone and desktop widths passed; they do not replace the physical-phone acceptance above. Do not expect every owner prompt to load at first: automatic loading checks at most two earlier item pages, followed by manual older history.
 
-Nims's fixed handoff path was already retrieved by Echo through the configured Mind MCP: actual pickup document 38 / canonical record 64, matching author, provenance and next action. That check is done; no further model call is needed, and later handoffs are not proof of pickup.
+Nims's fixed handoff path uses the canonical Mind. The current readback is verified, and the last confirmed actual Echo pickup — matching author, revision and next action — is recorded in the canonical checkpoint. That check is done; no new model call is requested, and later handoff revisions are not automatically Echo reads.
 
-Cyony boundary: the dedicated Relay A2A route and the phone response/reload are qualified. The original r12/r13 completion/retirement remains UNKNOWN, and the strict original proof and remote history/evidence stay unchanged. No new Cyony private home, curated import or shared reader. A new LOCAL native A2A restart/restore test passed; it does not close the historical retirement or activate access.
+Cyony boundary: the dedicated Relay A2A route and the phone response/reload remain owner-accepted. The earlier scoped admission and native curated import completed, then that access was revoked and the gateway restored; the imported records, history and old custody are retained. Current private-home and shared-reader access is OFF. Fresh renewal source and component checks passed, but no fresh live activation has been accepted — this is not "never imported", not "no home", and not a proven restoration of access. The original r12/r13 completion/retirement is still UNKNOWN and its evidence is retained; the existing canonical reviewed case-policy mechanism preserves them as unresolved, and a fresh renewal must separately bind that policy, supported canonical identity/scope/history, fresh custody and attempts, and separately approved activation/rollback. No cleanup, quarantine or retry is proof of retirement; never replay a consumed prior attempt or reuse revoked tokens.
 
 Mind now opens with canonical memory first and "Saved task context (optional)" closed; that check already passed and needs no repeat. Only the new phone layout/touch/keyboard feel remains pending; native project-chat messaging was already owner-confirmed. Wider devices and orchestration are not complete.
 
@@ -24,6 +24,8 @@ Keep the existing Deep functionality; no expansion. Relay and Telegram are not o
 Echo's current Onoes-Mind provider configuration exactly matches its approved activation receipt, and both original private-home checks passed. Deep's private write/read and shared-handoff pickup were verified in its existing test; cross-conversation acceptance is not proven. No new Deep test is requested. Nims's later handoff readback is not a new Echo pickup. All agents and homes are not complete.
 
 Source/browser qualification does not itself install a live update; deployment status stays in the canonical checkpoint.
+
+Latest gate · current status: the owner has already completed the Tailscale browser verification and an approved read-only host/container/gateway and native-file metadata check, which passed — same generation and original config, the same two native-file hashes and identities, no contents returned. Cached activity 0 is not an idle lease; do not repeat that verification or assume the gateway is down. Fresh inactive-12-profile source, backup, Windows and remote master drafts exist. The one remaining immediate gate is a newly requested 45-second read-only configuration fingerprint preview (no config contents, writes, services or model calls); its grant is still PENDING and not activated. The exact current owner-approval request and checkpoint remain the only authority; nothing here authorizes it, and no quiet window or PC restart is requested now.
 
 Everything below this line is historical/deferred evidence from earlier phases and installations. It is not the current checklist or authorization to resume parked services.
 
