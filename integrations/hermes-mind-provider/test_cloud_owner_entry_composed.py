@@ -190,6 +190,7 @@ class CloudOwnerEntryTests(unittest.TestCase):
         # SSH or real agent access occurs. Binding review refs deliberately
         # differ from the original operator's store metadata in this fixture.
         window=CombinedWindow.__new__(CombinedWindow)
+        window.plan=master
         window.owner_body=plan;window.root={'owner':evidence,'private':private_dir(root/'parent-private')}
         window.pin='a'*64;captured=[]
         def private_sink(phase,label,stdin=None):
@@ -274,9 +275,20 @@ class CloudOwnerEntryTests(unittest.TestCase):
             'decision':'approve_cyony_existing_home_and_mesh_reader_renewal','planSha256':renewal_pin})
         original_auth_sha=sha(auth_path);original_writer_sha=sha(base.profile)
         preserved_before={p:sha(p) for p in renewal_plan['preservedCustody']}
-        # The existing NativePhases.local owner whitelist admits admit/revoke
-        # only. Renewal runs the same real owner script as a separately
-        # authorized cold child under the new exact plan/pin/authorization.
+        # NativePhases now carries a separately authorized renewal branch: the
+        # exact v3 decision admits renew/revoke-renewed only for the new
+        # renewal-window schema, while admit/revoke stay on the old v1 path.
+        # This drives the actual owner CLI over the pinned renewal plan/auth.
+        renewal_master=json.loads(json.dumps(master))
+        renewal_master['schema']='onoes-cloud-renewal-window/v1'
+        renewal_master['owner']={'entryPath':str(entry),'entrySha256':sha(entry),
+            'planPath':str(renewal_plan_path),'planSha256':renewal_pin,
+            'authorizationPath':str(renewal_auth_path)}
+        parent_pin=hashlib.sha256(json.dumps(renewal_master,sort_keys=True).encode()).hexdigest()
+        renewal_phase=NativePhases(renewal_master,parent_pin,
+            {'schema':'onoes-cloud-install-authorization/v3','owner':'Eddie',
+             'decision':'approve_cyony_existing_home_and_mesh_reader_renewal_window','planSha256':parent_pin},
+            private_dir(root/'renew-parent-phase-evidence'))
         def owner_cli(action,planpath,pin_value,authpath,expect_ok=True):
             completed=subprocess.run([sys.executable,'-I','-B',str(entry),action,str(planpath),pin_value,str(authpath)],
                 stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=180,creationflags=subprocess.CREATE_NO_WINDOW)
@@ -366,9 +378,11 @@ class CloudOwnerEntryTests(unittest.TestCase):
         inspect_current(expect_revoked=True)
         self.assertEqual(sha(plan_path),pin);self.assertEqual(sha(auth_path),original_auth_sha)
         self.assertEqual(sha(base.profile),original_writer_sha)
-        # Actual cold renewal under the separately approved exact plan.
+        # Actual cold renewal under the separately approved exact plan, over
+        # the parent NativePhases renewal transport rather than a bare CLI call.
         print('Owner fixture: actual cold entry renewal',flush=True)
-        renewed=owner_cli('renew',renewal_plan_path,renewal_pin,renewal_auth_path)
+        renewed=renewal_phase.local('owner','renew',label='owned-renewal-owner')
+        self.assertTrue(renewed['verified'])
         self.assertEqual(renewed['state'],'renewed');self.assertTrue(renewed['existingCustodyUnchanged'])
         renewed_receipt=read(renew_evidence/'RENEWED.json')
         self.assertIs(renewed_receipt['curatedImported'],False)
@@ -381,10 +395,37 @@ class CloudOwnerEntryTests(unittest.TestCase):
         old_imported=read(evidence/'CURATED-IMPORT.json')['canonicalImport']['receipt']['record_id']
         self.assertNotEqual(old_imported,admitted['record_id'])
         with renewal_readback(expect_active=True):pass
-        # Actual cold revoke of the renewed pair, same plan/pin/authorization.
-        print('Owner fixture: cold revoke renewed access',flush=True)
-        revoked_renewed=owner_cli('revoke-renewed',renewal_plan_path,renewal_pin,renewal_auth_path)
-        self.assertEqual(revoked_renewed['state'],'renewed_access_revoked')
+        # Protected fresh delivery through the renewal CombinedWindow: the plan
+        # is the renewal master, the receipts live under the renewal evidence
+        # root and the custody paths are the fresh renewal pair. Only the
+        # remote endpoint becomes the owned in-memory sink, exactly like the
+        # first-time proof; no SSH and no persisted/printed tokens.
+        print('Owner fixture: renewal protected fresh delivery',flush=True)
+        renewal_window=CombinedWindow.__new__(CombinedWindow)
+        renewal_window.plan=renewal_master
+        renewal_window.owner_body=renewal_plan
+        renewal_window.root={'owner':renew_evidence,'private':private_dir(root/'renew-parent-private')}
+        renewal_window.pin=parent_pin
+        renewal_window.phase=renewal_phase
+        renewal_captured=[]
+        def renewal_private_sink(phase,label,stdin=None):
+            self.assertEqual(phase,'deliver');renewal_captured.append(json.loads(stdin));return {'verified':True}
+        renewal_window.client=renewal_private_sink
+        self.assertTrue(renewal_window.deliver_client()['verified'])
+        self.assertEqual(len(renewal_captured),1)
+        self.assertEqual(renewal_captured[0]['homeToken'],WindowsAgentHomeCustody(renew_private,homes['cyony']).read())
+        self.assertEqual(renewal_captured[0]['readerToken'],WindowsReaderCustody(renew_shared,reader).read())
+        self.assertNotEqual(renewal_captured[0]['homeToken'],WindowsAgentHomeCustody(private,homes['cyony']).read())
+        self.assertNotEqual(renewal_captured[0]['readerToken'],WindowsReaderCustody(shared,reader).read())
+        self.assertEqual(len(base64.b64decode(renewal_captured[0]['intentKeyBase64'],validate=True)),32)
+        self.assertTrue((renewal_window.root['private']/'NEW-CLIENT-INTENT.dpapi').exists())
+        renewal_captured.clear()
+        # Actual exact whole-pair revocation of the renewed pair through the
+        # same parent renewal window; no second revoke call anywhere.
+        print('Owner fixture: parent renewal window revokes renewed access',flush=True)
+        revoked_renewed=renewal_window.revoke_new_access()
+        self.assertTrue(revoked_renewed['verified']);self.assertTrue(revoked_renewed['newAccessRevoked'])
+        self.assertTrue(revoked_renewed['recordsAndCustodyRetained'])
         renewal_revoked=read(renew_evidence/'RENEWAL-REVOKED.json')
         self.assertEqual(renewal_revoked['revokedPrincipals'],['cyony','context-cyony'])
         self.assertTrue(renewal_revoked['recordsAndCustodyRetained'])
@@ -410,6 +451,8 @@ class CloudOwnerEntryTests(unittest.TestCase):
             'actualRenewalColdEntry':True,'freshEncryptedRenewalBackup':True,'legacyRenewalApprovalRefused':True,
             'boolEpochRefused':True,'changedHistoricalPinRefused':True,'renewedIdentityEpochsVerified':True,
             'scopedRenewalRevocation':True,'renewalDidNotReimport':True,'originalAndFreshCustodyRetained':True,
-            'renewalParentTransport':'NOT_RUN_DIRECT_APPROVED_OWNER_CLI_ONLY'}
+            'renewalParentTransport':'PASS_LOCAL_OWNER_AND_PRIVATE_SINK_ONLY',
+            'actualParentRenewalOwnerTransport':True,'actualParentRenewalProtectedDelivery':True,
+            'actualParentRenewalExactRevocation':True,'fullMasterApprovedInputsQualified':False}
         put(WS.parent/'OWNER-COMPOSED.json',result)
         print(json.dumps(result),flush=True)
