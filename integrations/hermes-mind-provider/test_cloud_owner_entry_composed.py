@@ -3,7 +3,7 @@
 No production store, credential, service, model or cloud connection is used.
 The test refuses a live workspace and every data path stays in its own TEMP.
 """
-from contextlib import closing
+from contextlib import closing,contextmanager
 from dataclasses import asdict
 import hashlib,importlib,json,os,secrets,socket,subprocess,sys,unittest
 from pathlib import Path
@@ -21,7 +21,7 @@ import native_project_sync_candidate as native
 import recall_process_candidate as roles
 import project_backup_entry as backup
 from cloud_curated_transfer import capture,encode,identity
-from cloud_owner_entry import ACCESS
+from cloud_owner_entry import ACCESS,RENEWAL_ACCESS
 from cloud_phase_runner import NativePhases
 from cloud_install_entry import CombinedWindow
 from test_cloud_curated_transfer import private_dir
@@ -230,10 +230,186 @@ class CloudOwnerEntryTests(unittest.TestCase):
         self.assertTrue(operation('revoke')['verified']);inspect_current(expect_revoked=True)
         self.assertTrue((evidence/'CURATED-IMPORT.json').exists())
         self.assertTrue(all((saved/'memories'/n).read_bytes()==raw for n,raw in snapshot.files.items()))
+        # A completed fresh encrypted backup is required before any renewal
+        # preflight. Never reuse the pre-first-enrollment archive.
+        print('Owner fixture: fresh encrypted backup before renewal',flush=True)
+        renew_source,renew_stage,renew_rehearsal=[private_dir(root/n) for n in
+            ('renew-before-source','renew-before-stage','renew-before-rehearsal')]
+        renew_profile=root/'renew-before-backup.json';renew_approval=root/'renew-before-backup-approval.json'
+        renew_attempt=root/'renew-before-backup-attempt.json';renew_result=root/'renew-before-backup-result.json'
+        renew_archive=str(archive_root/'Owner-renewal-synthetic-before.7z')
+        rb=json.loads(json.dumps(b))
+        rb.update(sourceDirectory=str(renew_source),stagingDirectory=str(renew_stage),rehearsalDirectory=str(renew_rehearsal),
+            encryptedBackup=renew_archive,attemptPath=str(renew_attempt),resultPath=str(renew_result),
+            reviewRef='fixture:owner-entry-renewal-backup')
+        put(renew_profile,rb);renew_backup_sha=sha(renew_profile)
+        put(renew_approval,dict(decision=backup.DECISION,ownerSid=rb['ownerSid'],profileSha256=renew_backup_sha,
+            storeId=store.store_id,environment=store.environment,reviewRef=rb['reviewRef']))
+        master['backups']['before']={'entryPath':str(Path(backup.__file__)),'entrySha256':sha(backup.__file__),
+            'profilePath':str(renew_profile),'profileSha256':renew_backup_sha,
+            'approvalPath':str(renew_approval),'approvalSha256':sha(renew_approval),'resultPath':str(renew_result)}
+        fresh_backup=parent().backup('before',label='renewal-owned-real-backup')
+        self.assertEqual(fresh_backup['archiveRehearsal'],'PASS')
+        self.assertEqual(backup.verify_completed_archive(renew_profile,renew_backup_sha)['status'],'archive_verified')
+        print('Owner fixture: separately approved cold renewal plan',flush=True)
+        renew_private=private_dir(root/'renew-private');renew_shared=private_dir(root/'renew-shared')
+        renew_evidence=private_dir(root/'renew-evidence')
+        renewal_plan=json.loads(json.dumps(plan))
+        renewal_plan.update(schema='onoes-cloud-owner-renewal-operation/v1',access=RENEWAL_ACCESS,
+            attemptId='synthetic-cloud-owner-renewal-entry',evidence=str(renew_evidence),
+            privateCustody=str(renew_private),sharedCustody=str(renew_shared),
+            beforeBackupResult=str(renew_result),beforeArchive=renew_archive,
+            beforeBackup={'entryPath':str(Path(backup.__file__)),'entrySha256':sha(backup.__file__),
+                'profilePath':str(renew_profile),'profileSha256':renew_backup_sha})
+        renewal_plan['executors']['cloud_renewal.py']=sha(entry.with_name('cloud_renewal.py'))
+        renewal_plan['expectedRevokedEpochs']={'cyony':2,'context-cyony':2}
+        renewal_plan['historicalAdmission']={'path':str(evidence/'ADMIT-ATTEMPT.json'),'sha256':sha(evidence/'ADMIT-ATTEMPT.json')}
+        renewal_plan['historicalRevocation']={'path':str(evidence/'REVOKED.json'),'sha256':sha(evidence/'REVOKED.json')}
+        renewal_plan['preservedCustody']=[*plan['preservedCustody'],
+            str(WindowsAgentHomeCustody(private,homes['cyony']).path),str(WindowsReaderCustody(shared,reader).path)]
+        renewal_plan_path=root/'owner-renewal-plan.json';put(renewal_plan_path,renewal_plan)
+        renewal_pin=sha(renewal_plan_path)
+        renewal_auth_path=root/'owner-renewal-authorization.json'
+        put(renewal_auth_path,{'schema':'onoes-cloud-owner-operation-authorization/v1','owner':'Eddie',
+            'decision':'approve_cyony_existing_home_and_mesh_reader_renewal','planSha256':renewal_pin})
+        original_auth_sha=sha(auth_path);original_writer_sha=sha(base.profile)
+        preserved_before={p:sha(p) for p in renewal_plan['preservedCustody']}
+        # The existing NativePhases.local owner whitelist admits admit/revoke
+        # only. Renewal runs the same real owner script as a separately
+        # authorized cold child under the new exact plan/pin/authorization.
+        def owner_cli(action,planpath,pin_value,authpath,expect_ok=True):
+            completed=subprocess.run([sys.executable,'-I','-B',str(entry),action,str(planpath),pin_value,str(authpath)],
+                stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=180,creationflags=subprocess.CREATE_NO_WINDOW)
+            if expect_ok:
+                self.assertEqual(completed.returncode,0,completed.stderr[-4000:])
+                payload=json.loads(completed.stdout);self.assertTrue(payload['verified'])
+                return payload
+            self.assertNotEqual(completed.returncode,0)
+            return None
+        @contextmanager
+        def renewal_readback(*,expect_active):
+            from native_project_sync_candidate import ProjectServiceLease
+            from onoes_mind.ledger import LedgerError
+            with closing(ProjectServiceLease(operator.checked_profile(owner.profile,owner.sha)[1])):
+                ledger=CheckpointedLedgerCandidate(store.database_path,owner.value['historyPath'],authority,
+                    store_id=store.store_id,environment=store.environment,**keys)
+                try:
+                    for a,c in prior_custody.items():self.assertEqual(ledger.authenticate(c.read()),a)
+                    self.assertEqual(ledger.authenticate(op.read()),'operator')
+                    new_private=WindowsAgentHomeCustody(renew_private,homes['cyony']).read()
+                    new_shared=WindowsReaderCustody(renew_shared,reader).read()
+                    old_private=WindowsAgentHomeCustody(private,homes['cyony']).read()
+                    old_shared=WindowsReaderCustody(shared,reader).read()
+                    expected_epoch=3 if expect_active else 4
+                    for principal in ('cyony','context-cyony'):
+                        self.assertEqual(ledger.db.execute(
+                            'SELECT credential_epoch FROM principals WHERE principal_id=?',(principal,)).fetchone()[0],expected_epoch)
+                    if expect_active:
+                        self.assertEqual(ledger.authenticate(new_private),'cyony')
+                        with closing(ProjectContextReader(store.database_path,binding=reader)) as live:
+                            self.assertEqual(live.authenticate(new_shared),'context-cyony')
+                            rows=live.read_context(new_shared,{'query':'synthetic print plan'})['records']
+                            self.assertIn(admitted['record_id'],[row['record_id'] for row in rows])
+                        with self.assertRaises(LedgerError):ledger.authenticate(old_private)
+                        with closing(ProjectContextReader(store.database_path,binding=reader)) as live:
+                            with self.assertRaises(LedgerError):live.authenticate(old_shared)
+                        recalled=AgentHome(ledger,homes['cyony']).recall(new_private,{'kind':'profile','max_bytes':16384})['records']
+                        self.assertEqual(len(recalled),1)
+                        self.assertEqual(recalled[0]['record_id'],old_imported)
+                        self.assertIn('Synthetic measured print plan',recalled[0]['claim'])
+                    else:
+                        for token in (new_private,old_private):
+                            with self.assertRaises(LedgerError):ledger.authenticate(token)
+                        with closing(ProjectContextReader(store.database_path,binding=reader)) as live:
+                            for token in (new_shared,old_shared):
+                                with self.assertRaises(LedgerError):live.authenticate(token)
+                        self.assertTrue(ledger.db.execute(
+                            'SELECT 1 FROM memory_records WHERE record_id=?',(admitted['record_id'],)).fetchone())
+                    self.assertTrue(ledger.db.execute('SELECT 1 FROM memory_records WHERE record_id=?',(old_imported,)).fetchone())
+                    yield {}
+                finally:ledger.close()
+        native_saved=[(saved/'memories'/n,(saved/'memories'/n).read_bytes()) for n in ('MEMORY.md','USER.md')]
+        # Negative preflight 1: the OLD first-time decision never authorizes a
+        # renewal plan; the actual plan/authorization stay untouched.
+        wrong_auth=root/'owner-renewal-authorization-wrong-decision.json'
+        put(wrong_auth,{'schema':'onoes-cloud-owner-operation-authorization/v1','owner':'Eddie',
+            'decision':'approve_cyony_private_home_and_mesh_reader','planSha256':renewal_pin})
+        owner_cli('renew',renewal_plan_path,renewal_pin,wrong_auth,expect_ok=False)
+        self.assertFalse(WindowsAgentHomeCustody(renew_private,homes['cyony']).path.exists())
+        self.assertFalse(WindowsReaderCustody(renew_shared,reader).path.exists())
+        self.assertFalse((renew_evidence/'RENEWED.json').exists())
+        # Negative preflight 2: a bool epoch is rejected before any issuance.
+        bool_plan=json.loads(json.dumps(renewal_plan))
+        bool_plan['expectedRevokedEpochs']={'cyony':True,'context-cyony':True}
+        bool_plan_path=root/'owner-renewal-plan-bool-epoch.json';put(bool_plan_path,bool_plan)
+        bool_pin=sha(bool_plan_path)
+        bool_auth=root/'owner-renewal-authorization-bool-epoch.json'
+        put(bool_auth,{'schema':'onoes-cloud-owner-operation-authorization/v1','owner':'Eddie',
+            'decision':'approve_cyony_existing_home_and_mesh_reader_renewal','planSha256':bool_pin})
+        owner_cli('renew',bool_plan_path,bool_pin,bool_auth,expect_ok=False)
+        # Negative preflight 3: a changed historical receipt pin is rejected;
+        # the original protected receipts stay byte-identical.
+        admission_sha=sha(evidence/'ADMIT-ATTEMPT.json');revocation_sha=sha(evidence/'REVOKED.json')
+        tamper_plan=json.loads(json.dumps(renewal_plan))
+        tamper_plan['historicalAdmission']={'path':str(evidence/'ADMIT-ATTEMPT.json'),'sha256':'0'*64}
+        tamper_plan_path=root/'owner-renewal-plan-changed-historical-pin.json';put(tamper_plan_path,tamper_plan)
+        tamper_pin=sha(tamper_plan_path)
+        tamper_auth=root/'owner-renewal-authorization-changed-historical-pin.json'
+        put(tamper_auth,{'schema':'onoes-cloud-owner-operation-authorization/v1','owner':'Eddie',
+            'decision':'approve_cyony_existing_home_and_mesh_reader_renewal','planSha256':tamper_pin})
+        owner_cli('renew',tamper_plan_path,tamper_pin,tamper_auth,expect_ok=False)
+        self.assertEqual(sha(evidence/'ADMIT-ATTEMPT.json'),admission_sha)
+        self.assertEqual(sha(evidence/'REVOKED.json'),revocation_sha)
+        self.assertFalse(WindowsAgentHomeCustody(renew_private,homes['cyony']).path.exists())
+        self.assertFalse(WindowsReaderCustody(renew_shared,reader).path.exists())
+        self.assertFalse((renew_evidence/'RENEWED.json').exists())
+        inspect_current(expect_revoked=True)
+        self.assertEqual(sha(plan_path),pin);self.assertEqual(sha(auth_path),original_auth_sha)
+        self.assertEqual(sha(base.profile),original_writer_sha)
+        # Actual cold renewal under the separately approved exact plan.
+        print('Owner fixture: actual cold entry renewal',flush=True)
+        renewed=owner_cli('renew',renewal_plan_path,renewal_pin,renewal_auth_path)
+        self.assertEqual(renewed['state'],'renewed');self.assertTrue(renewed['existingCustodyUnchanged'])
+        renewed_receipt=read(renew_evidence/'RENEWED.json')
+        self.assertIs(renewed_receipt['curatedImported'],False)
+        self.assertEqual(renewed_receipt['receiptCount'],2)
+        self.assertTrue(renewed_receipt['privateAuthenticated'] and renewed_receipt['sharedAuthenticated'])
+        fresh_private_custody=WindowsAgentHomeCustody(renew_private,homes['cyony'])
+        fresh_shared_custody=WindowsReaderCustody(renew_shared,reader)
+        retained_fresh=[(fresh_private_custody.path,fresh_private_custody.path.read_bytes()),
+            (fresh_shared_custody.path,fresh_shared_custody.path.read_bytes())]
+        old_imported=read(evidence/'CURATED-IMPORT.json')['canonicalImport']['receipt']['record_id']
+        self.assertNotEqual(old_imported,admitted['record_id'])
+        with renewal_readback(expect_active=True):pass
+        # Actual cold revoke of the renewed pair, same plan/pin/authorization.
+        print('Owner fixture: cold revoke renewed access',flush=True)
+        revoked_renewed=owner_cli('revoke-renewed',renewal_plan_path,renewal_pin,renewal_auth_path)
+        self.assertEqual(revoked_renewed['state'],'renewed_access_revoked')
+        renewal_revoked=read(renew_evidence/'RENEWAL-REVOKED.json')
+        self.assertEqual(renewal_revoked['revokedPrincipals'],['cyony','context-cyony'])
+        self.assertTrue(renewal_revoked['recordsAndCustodyRetained'])
+        self.assertIs(renewal_revoked['retryAuthorized'],False)
+        with renewal_readback(expect_active=False):pass
+        inspect_current(expect_revoked=True)
+        for path,captured in retained_fresh:
+            self.assertTrue(path.exists());self.assertEqual(path.read_bytes(),captured)
+        self.assertTrue(WindowsAgentHomeCustody(private,homes['cyony']).path.exists())
+        self.assertTrue(WindowsReaderCustody(shared,reader).path.exists())
+        for path,captured in native_saved:
+            self.assertTrue(path.is_file());self.assertEqual(path.read_bytes(),captured)
+        self.assertTrue((evidence/'CURATED-IMPORT.json').exists())
+        self.assertTrue((evidence/'REVOKED.json').exists())
+        self.assertTrue(all(sha(p)==digest for p,digest in preserved_before.items()))
+        self.assertEqual(sha(evidence/'ADMIT-ATTEMPT.json'),admission_sha)
+        self.assertEqual(sha(evidence/'REVOKED.json'),revocation_sha)
         result={'passed':True,'realEncryptedBackup':True,'realArchiveVerification':True,'nativeWriterLease':True,
             'actualColdOwnerEntry':True,'curatedImportReadback':True,'exactRevocation':True,
             'existingEchoDeepCustodyUnchanged':True,'canonicalImportRetained':True,'liveChanges':False,'modelCalls':0,
             'actualParentBackupTransport':True,'actualParentColdOwnerTransport':True,
-            'actualParentProtectedDeliveryPayload':True,'remoteDelivery':'NOT_RUN_LOCAL_PRIVATE_SINK_ONLY'}
+            'actualParentProtectedDeliveryPayload':True,'remoteDelivery':'NOT_RUN_LOCAL_PRIVATE_SINK_ONLY',
+            'actualRenewalColdEntry':True,'freshEncryptedRenewalBackup':True,'legacyRenewalApprovalRefused':True,
+            'boolEpochRefused':True,'changedHistoricalPinRefused':True,'renewedIdentityEpochsVerified':True,
+            'scopedRenewalRevocation':True,'renewalDidNotReimport':True,'originalAndFreshCustodyRetained':True,
+            'renewalParentTransport':'NOT_RUN_DIRECT_APPROVED_OWNER_CLI_ONLY'}
         put(WS.parent/'OWNER-COMPOSED.json',result)
         print(json.dumps(result),flush=True)

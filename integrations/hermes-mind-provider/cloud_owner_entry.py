@@ -20,6 +20,9 @@ ACCESS={'agentId':'cyony','privateScope':'agent/cyony/private',
         'readerPrincipal':'context-cyony','sharedProject':'onoes-mesh','sharedReadOnly':True,
         'curatedSources':['MEMORY.md','USER.md']}
 
+# Renewal never carries curated sources; the original ACCESS stays untouched.
+RENEWAL_ACCESS={**ACCESS,'curatedSources':[]}
+
 
 class OwnerHeld(RuntimeError):
     pass
@@ -64,13 +67,20 @@ def read(path):
 
 
 def approved_inputs(action,plan_path,pin,authorization_path):
+    renewal=action in ('renew','revoke-renewed')
     require(os.name=='nt' and sys.flags.isolated==1 and sys.dont_write_bytecode
-            and action in ('admit','revoke') and type(pin) is str and re.fullmatch('[a-f0-9]{64}',pin))
+            and action in ('admit','revoke','renew','revoke-renewed')
+            and type(pin) is str and re.fullmatch('[a-f0-9]{64}',pin))
     require(digest(plan_path)==pin)
     plan=read(plan_path)
-    require(plan['schema']=='onoes-cloud-owner-operation/v1' and plan['access']==ACCESS
-            and read(authorization_path)=={'schema':'onoes-cloud-owner-operation-authorization/v1',
-                'owner':'Eddie','decision':'approve_cyony_private_home_and_mesh_reader','planSha256':pin})
+    if renewal:
+        require(plan['schema']=='onoes-cloud-owner-renewal-operation/v1' and plan['access']==RENEWAL_ACCESS)
+        decision='approve_cyony_existing_home_and_mesh_reader_renewal'
+    else:
+        require(plan['schema']=='onoes-cloud-owner-operation/v1' and plan['access']==ACCESS)
+        decision='approve_cyony_private_home_and_mesh_reader'
+    require(read(authorization_path)=={'schema':'onoes-cloud-owner-operation-authorization/v1',
+        'owner':'Eddie','decision':decision,'planSha256':pin})
     require(Path(sys.executable).resolve()==Path(plan['python']).resolve(strict=True)
             and digest(__file__)==plan['executors']['cloud_owner_entry.py'])
     sdk=Path(plan['sdk']);workspace=Path(plan['workspace'])
@@ -85,6 +95,26 @@ def approved_inputs(action,plan_path,pin,authorization_path):
         p=Path(name);require(p.is_absolute() and p.resolve(strict=True)==p and digest(p)==expected)
     for name in ('cloud_owner_phase.py','cloud_enrollment.py','cloud_curated_transfer.py'):
         require(digest(Path(__file__).with_name(name))==plan['executors'][name])
+    if renewal:
+        # Renewal SDK files are already sourcePins-hashed above; verify the
+        # sibling cloud_renewal.py executor pin and the new SDK module files
+        # here, before any beforeBackup read. No live store or private memory
+        # is read in approved_inputs.
+        require(digest(Path(__file__).with_name('cloud_renewal.py'))==plan['executors']['cloud_renewal.py'])
+        for name in ('enrollment_review.py','enrollment_renewal.py','enrollment_revocation.py'):
+            p=sdk/'onoes_mind'/name
+            require(p.is_file() and digest(p)==plan['sourcePins'][str(p)])
+        epochs=plan['expectedRevokedEpochs']
+        require(type(epochs) is dict and set(epochs)=={'cyony','context-cyony'}
+                and all(type(epochs[k]) is int and epochs[k]>=2 for k in ('cyony','context-cyony')))
+        for name in ('historicalAdmission','historicalRevocation'):
+            anchor=plan[name]
+            require(type(anchor) is dict and set(anchor)=={'path','sha256'}
+                    and type(anchor['path']) is str and type(anchor['sha256']) is str
+                    and bool(re.fullmatch('[a-f0-9]{64}',anchor['sha256'])))
+            p=Path(anchor['path'])
+            require(p.is_absolute() and p.resolve(strict=True)==p)
+            require(digest(p)==anchor['sha256'])
     for item in (plan['writer'],plan['writerApproval'],plan['operator']):
         require(digest(item['path'])==item['sha256'])
     before=read(plan['beforeBackupResult'])
@@ -156,6 +186,7 @@ def run(action,plan_path,pin,authorization_path):
     existing={str(Path(p)):digest(p) for p in plan['preservedCustody']}
     require(str(custodian.path) in existing and str(Path(base['credentialPath'])) in existing)
     prepared=origin=None
+    historical_admission=historical_revocation=None
     if action=='admit':
         from cloud_curated_transfer import decode,stage
         capture=read(plan['curatedCaptureReceipt'])
@@ -165,6 +196,18 @@ def run(action,plan_path,pin,authorization_path):
         snapshot=decode(transport.read_bytes(),expected_sha256=capture['transportSha256'])
         require({n:list(v['identity']) for n,v in snapshot.metadata.items()}==plan['curatedSourceIdentities'])
         prepared=stage(snapshot,Path(plan['curatedStage']),home);origin=snapshot.descriptor()
+    if action in ('renew','revoke-renewed'):
+        # Original protected receipts, not credentials; SHA-pinned in
+        # approved_inputs and qualified as protected private files here,
+        # after SDK imports and before the privileged writer opens.
+        for name in ('historicalAdmission','historicalRevocation'):
+            anchor=plan[name]
+            qualify_private_storage(Path(anchor['path']),kind='file')
+            # Rebind the bytes actually read to the reviewed pin; the
+            # approved_inputs hash ran before archive verification.
+            require(digest(anchor['path'])==anchor['sha256'])
+        historical_admission=read(Path(plan['historicalAdmission']['path']))
+        historical_revocation=read(Path(plan['historicalRevocation']['path']))
     writer=keys=token=None
     with closing(ProjectServiceLease(binding)):
         try:
@@ -177,8 +220,14 @@ def run(action,plan_path,pin,authorization_path):
             options=dict(operator_token=token,evidence=evidence,attempt_id=plan['attemptId'],review_sha256=pin)
             if action=='admit':
                 result=phase.admit(writer,home,shared,private,reader,**options,prepared_curated=prepared,remote_origin=origin)
-            else:
+            elif action=='revoke':
                 result=phase.revoke(writer,home,shared,private,reader,**options)
+            elif action=='renew':
+                result=phase.renew(writer,home,shared,private,reader,**options,
+                    historical_admission=historical_admission,historical_revocation=historical_revocation,
+                    expected_revoked_epochs=plan['expectedRevokedEpochs'])
+            else:
+                result=phase.revoke_renewed(writer,home,shared,private,reader,**options)
             require(writer.integrity_report()['status']=='PASS'
                     and all(digest(p)==expected for p,expected in existing.items()))
         finally:
