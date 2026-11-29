@@ -176,6 +176,14 @@ def _owner_authorization(plan,pin,authorization):
         raise InstallHeld('Cloud installation held; retain the exact owner window and native receipts')
     auth=authorization
     require(type(auth) is dict)
+    if plan.get('schema')=='onoes-cloud-renewal-window/v1':
+        require('legacyCasePolicy' not in plan and plan['agentId']=='cyony'
+            and plan['readerPrincipal']=='context-cyony' and plan['sharedProject']=='onoes-mesh'
+            and type(plan['modelCalls']) is int and plan['modelCalls']==0
+            and plan['maintenanceTask']==TASK)
+        require(auth=={'schema':'onoes-cloud-install-authorization/v3','owner':'Eddie',
+            'decision':'approve_cyony_existing_home_and_mesh_reader_renewal_window','planSha256':pin})
+        return auth
     if 'legacyCasePolicy' not in plan:
         require(_authorized(auth,plan,pin,False))
         return auth
