@@ -133,8 +133,12 @@ class NativeGateway:
         self._sources();self.manager.stop(self.unit)
         while True:
             self._owned_marker();up,pid,ready,wanted=self._fields('up','pid','ready','wantedup')
-            require(up in ('true','false') and ready in ('true','false') and wanted=='false')
-            if up=='false' and pid=='-1':
+            require(all(type(v) is str for v in (up,pid,ready,wanted))
+                and up in ('true','false') and ready in ('true','false') and wanted in ('true','false'))
+            require((up=='true' and pid==str(self.original[0])) or (up=='false' and pid=='-1'))
+            # stop() requests an asynchronous transition; wanted-up can lag.
+            # Neither that display bit nor 'ready' proves original retirement.
+            if up=='false' and pid=='-1' and wanted=='false':
                 poller=select.poll();poller.register(self.pidfd,select.POLLIN)
                 events=poller.poll(0)
                 require(not any(mask&select.POLLNVAL for _,mask in events))
@@ -157,7 +161,7 @@ class NativeGateway:
             # The native lock can be released during final clean shutdown.
             # Keep waiting on the retained original kernel identity, not a new
             # interpretation of an advisory PID/lock snapshot.
-            require(int(pid)==self.original[0] and time.monotonic()<deadline);time.sleep(.1)
+            require(time.monotonic()<deadline);time.sleep(.1)
         require(self.status.get_running_pid_identity_strict(self.home/'gateway.pid') is None)
         # Successful s6 stop() is only a request. Its completed native child must
         # exit cleanly, release the profile lock and persist the stopped intent.
