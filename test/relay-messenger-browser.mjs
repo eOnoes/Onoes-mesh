@@ -58,7 +58,7 @@ try{
   server.listen(0,'127.0.0.1');await once(server,'listening');
   browser=await chromium.launch({headless:true,executablePath:process.env.M5_NODES_CHROMIUM});
   const results=[];
-  for(const [width,height] of [[390,844],[844,390],[1440,900]]){
+  for(const [width,height] of [[320,568],[390,844],[844,390],[1440,900]]){
     const page=await browser.newPage({viewport:{width,height}});
     page.setDefaultTimeout(6000);
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -142,8 +142,31 @@ try{
     await page.waitForFunction(()=>Math.abs(document.querySelector('.relay-messenger').getBoundingClientRect().height-Math.min(360,innerHeight))<2);
     const keyboard=await page.locator('#relay-form').boundingBox();
     assert.ok(keyboard.y+keyboard.height<=Math.min(360,height)+2,'Composer rises with viewport');
-    await page.evaluate(()=>{visualViewport.height=innerHeight;visualViewport.dispatchEvent(new Event('resize'));});
-    await choose('nims');assert.equal(await nativeInput.inputValue(),'Unsent Nims draft');
+    await page.evaluate(()=>{visualViewport.height=260;visualViewport.offsetTop=48;visualViewport.dispatchEvent(new Event('resize'));visualViewport.dispatchEvent(new Event('scroll'));});
+    await page.waitForFunction(()=>{const f=document.querySelector('.relay-messenger').getBoundingClientRect();return Math.abs(f.top-48)<2&&Math.abs(f.height-260)<2;});
+    const panned=await page.locator('#relay-form').evaluate(form=>{
+      const f=document.querySelector('.relay-messenger').getBoundingClientRect(),c=form.getBoundingClientRect(),t=document.getElementById('relay-chat').getBoundingClientRect();
+      return {composerTop:c.top,composerBottom:c.bottom,transcriptHeight:t.height,scrollWidth:document.documentElement.scrollWidth};
+    });
+    assert.ok(panned.composerTop>=46&&panned.composerBottom<=308+2,'Panned ordinary composer stays inside keyboard viewport 48..308: '+JSON.stringify(panned));
+    assert.ok(panned.transcriptHeight>0,'Chat viewport has positive height under keyboard viewport: '+JSON.stringify(panned));
+    assert.ok(panned.scrollWidth<=width+1,'No horizontal overflow under keyboard viewport: '+JSON.stringify(panned));
+    await choose('nims');assert.equal(await nativeInput.inputValue(),'Unsent Nims draft','Unsent Nims draft survives keyboard viewport switch');
+    await page.locator('[data-nims-compose]').waitFor({state:'visible'});
+    assert.ok(await page.locator('[data-nims-compose]').isVisible(),'Native composer present under keyboard viewport');
+    const nativeCompose=await page.locator('[data-nims-compose]').evaluate(compose=>{
+      const c=compose.getBoundingClientRect(),h=document.querySelector('[data-nims-history]').getBoundingClientRect();
+      return {composeTop:c.top,composeBottom:c.bottom,historyHeight:h.height};
+    });
+    assert.ok(nativeCompose.composeTop>=46&&nativeCompose.composeBottom<=308+2,'Native composer inside keyboard viewport 48..308: '+JSON.stringify(nativeCompose));
+    assert.ok(nativeCompose.historyHeight>0,'Native history has positive height under keyboard viewport: '+JSON.stringify(nativeCompose));
+    await page.evaluate(()=>{visualViewport.height=innerHeight;visualViewport.offsetTop=0;visualViewport.dispatchEvent(new Event('scroll'));visualViewport.dispatchEvent(new Event('resize'));});
+    await page.waitForFunction(()=>{const f=document.querySelector('.relay-messenger').getBoundingClientRect();return Math.abs(f.top)<2&&Math.abs(f.height-innerHeight)<2;});
+    const restoredCompose=await page.locator('[data-nims-compose]').boundingBox();
+    assert.ok(restoredCompose.y>=-2&&restoredCompose.y+restoredCompose.height<=height+2,'Native compose within restored screen: '+JSON.stringify(restoredCompose));
+    assert.equal(await nativeInput.inputValue(),'Unsent Nims draft','Unsent Nims draft survives viewport restore');
+    await choose('echo');assert.equal(await input.inputValue(),'Unsent Echo draft','Ordinary draft survives keyboard viewport cycle');
+    await choose('nims');assert.equal(await nativeInput.inputValue(),'Unsent Nims draft','Unsent Nims draft survives for native screenshot');
     for(const theme of width===390?['dark','light']:['dark']){
       await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
       await page.screenshot({path:proof+'/synthetic-messenger-'+width+'-'+theme+'.png',fullPage:true});
@@ -164,7 +187,7 @@ try{
     assert.equal(await page.evaluate(()=>window.fixtureBack),1,'Locked workspace navigation remains reachable');
     assert.equal(await page.evaluate(()=>window.fixtureWrites.length),0);
     assert.deepEqual(errors,[]);
-    results.push({width,height,geometry,nativePickerWithoutLegacyEntry:true,bothJumpArrows:true,draftsPreserved:true,olderReadingPosition:true,savedChatSwitching:true,keyboardCheck:'simulated visualViewport event, not physical keyboard',privacyCleared:true,newChatCancelledWithoutWrite:true,pageErrors:0});
+    results.push({width,height,geometry,nativePickerWithoutLegacyEntry:true,bothJumpArrows:true,draftsPreserved:true,olderReadingPosition:true,savedChatSwitching:true,keyboardCheck:'simulated visualViewport event, not physical keyboard',keyboardOffsetPanCheck:'simulated visualViewport height 260/offsetTop 48, not physical-phone acceptance',nativeComposeUnderKeyboard:true,privacyCleared:true,newChatCancelledWithoutWrite:true,pageErrors:0});
     await page.close();
   }
   await writeFile(proof+'/BROWSER.json',JSON.stringify({passed:true,scope:'SYNTHETIC candidate: actual UI/core/DOM, local fixture requests only',liveServiceContact:false,modelCalls:0,results},null,2));
