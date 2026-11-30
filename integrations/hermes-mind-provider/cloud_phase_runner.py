@@ -73,6 +73,20 @@ FAILURE_METADATA_QUALIFICATION_STAGES=('boundary','private-provider','private-in
     'shared-mcp','receipt')
 FAILURE_METADATA_QUALIFICATION_KEYS=FAILURE_METADATA_KEYS+('qualificationStage',)
 
+# SEPARATE backup-window shape, parsed independently of every legacy/global
+# tuple above: the pinned backup entry emits exactly this fixed schema/error
+# name with its own source frames only. None of these names joins the global
+# gateway/owner/client/renewal allow-lists and no backup filename does.
+BACKUP_FAILURE_METADATA_MAX_BYTES=8192
+BACKUP_FAILURE_METADATA_SCHEMA='onoes-mind-backup-failure/v1'
+BACKUP_FAILURE_METADATA_ERROR_TYPE='BackupHeld'
+BACKUP_FAILURE_METADATA_KEYS=('schema','errorType','frames','privateStdioExcluded')
+BACKUP_FAILURE_METADATA_FRAME_KEYS=('file','function','line')
+BACKUP_FAILURE_METADATA_FILE='project_backup_entry.py'
+BACKUP_FAILURE_METADATA_FUNCTIONS=('require','digest','unique','source_paths','read_profile',
+    'checked_profile','writer_gate','preview','windows_backup_password','verify_completed_archive',
+    'run_backup','main','<module>')
+
 
 def _reject_duplicate_keys(pairs):
     seen=set()
@@ -163,13 +177,63 @@ def parse_failure_metadata(stderr):
     return found[0]
 
 
-def execute_once(argv,*,evidence,label,stdin=None,private_stdout=False,timeout=180):
+def parse_backup_failure_metadata(stderr):
+    """Return only the pinned backup entry's own sanitized failure line, else None.
+
+    Pure and separate from parse_failure_metadata: exact bytes <=8192, strict
+    UTF-8, at most ONE JSON-object-looking line overall. A line is
+    object-looking when it STARTS with '{', even without a closing '}'; any
+    such line is attempted strictly, and a malformed or duplicate-key
+    object-looking line rejects the whole parse. Only ordinary prose is
+    ignored. Exact four keys with the fixed backup schema/error name and a
+    true privacy flag. Frames are 1..12 entries with exact file/function/line
+    keys, the literal own backup basename only, an allow-listed own function
+    and an int (never bool) line 1..1000000. Raw stderr, paths and messages
+    never escape; only clean copied metadata returns.
+    """
+    if type(stderr) is not bytes or len(stderr)>BACKUP_FAILURE_METADATA_MAX_BYTES:return None
+    try:text=stderr.decode('utf-8')
+    except UnicodeDecodeError:return None
+    found=[]
+    for line in text.splitlines():
+        stripped=line.strip()
+        # STARTING with '{' is object-looking even without a closing '}': an
+        # incomplete object line must never be skipped as prose, because that
+        # could silently accept another metadata line despite the ambiguity.
+        if not stripped.startswith('{'):continue
+        try:candidate=json.loads(stripped,object_pairs_hook=_reject_duplicate_keys)
+        # Any malformed/duplicate-key object-looking line makes the whole line
+        # set ambiguous: strict exact-schema parsing never tolerates or reuses it.
+        except (ValueError,RecursionError):return None
+        if type(candidate) is not dict:found.append(None);continue
+        if (set(candidate)!=set(BACKUP_FAILURE_METADATA_KEYS)
+            or candidate['schema']!=BACKUP_FAILURE_METADATA_SCHEMA
+            or candidate['errorType']!=BACKUP_FAILURE_METADATA_ERROR_TYPE
+            or candidate['privateStdioExcluded'] is not True):found.append(None);continue
+        frames=candidate['frames']
+        if type(frames) is not list or not 1<=len(frames)<=FAILURE_METADATA_MAX_FRAMES:found.append(None);continue
+        ok=True
+        for frame in frames:
+            if type(frame) is not dict or set(frame)!=set(BACKUP_FAILURE_METADATA_FRAME_KEYS):ok=False;break
+            if frame['file']!=BACKUP_FAILURE_METADATA_FILE:ok=False;break
+            if frame['function'] not in BACKUP_FAILURE_METADATA_FUNCTIONS:ok=False;break
+            line_number=frame['line']
+            if type(line_number) is not int or not 1<=line_number<=1000000:ok=False;break
+        if not ok:found.append(None);continue
+        found.append({'schema':BACKUP_FAILURE_METADATA_SCHEMA,'errorType':BACKUP_FAILURE_METADATA_ERROR_TYPE,
+            'privateStdioExcluded':True,'frames':[dict(f) for f in frames]})
+    if len(found)!=1 or found[0] is None:return None
+    return found[0]
+
+
+def execute_once(argv,*,evidence,label,stdin=None,private_stdout=False,timeout=180,backup_metadata=False):
     """Run one bounded child; a lost transport is never proof a peer retired."""
     from onoes_mind.enrollment_store import qualify_private_storage
     require(type(argv) is list and all(type(a) is str and '\x00' not in a for a in argv)
         and re.fullmatch('[a-z][a-z0-9-]{0,79}',label)
         and (stdin is None or type(stdin) is bytes) and type(private_stdout) is bool
-        and isinstance(timeout,(int,float)) and 0<timeout<=600)
+        and isinstance(timeout,(int,float)) and 0<timeout<=600
+        and type(backup_metadata) is bool)
     evidence=qualify_private_storage(Path(evidence))
     save(evidence/(label+'-TRANSPORT-ATTEMPT.json'),{'automaticRetry':False,'privateStdioExcluded':True})
     try:
@@ -188,7 +252,10 @@ def execute_once(argv,*,evidence,label,stdin=None,private_stdout=False,timeout=1
     # Only the pinned entry's own trusted sanitized summary line may be journalled;
     # any other stderr text (prose, messages, locals, paths) stays unparsed and unsaved.
     if result.returncode!=0:
-        metadata=parse_failure_metadata(result.stderr)
+        # backup_metadata=True (the backup transport only) selects the separate
+        # backup parser; the default False keeps the legacy parser unchanged.
+        metadata=(parse_backup_failure_metadata(result.stderr) if backup_metadata
+            else parse_failure_metadata(result.stderr))
         if metadata is not None:summary['failureMetadata']=metadata
     save(evidence/(label+'-TRANSPORT-RESULT.json'),summary)
     require(result.returncode==0 and len(result.stdout)<=262144)
@@ -313,7 +380,7 @@ class NativePhases:
         # interpreting a preview or the words "Backup COMPLETE" as evidence.
         execute_once([str(python),'-I','-B',str(entry),'--profile',value['profilePath'],
             '--sha',value['profileSha256'],'--approval',value['approvalPath'],'--run'],
-            evidence=self.evidence,label=label,timeout=600,private_stdout=True)
+            evidence=self.evidence,label=label,timeout=600,private_stdout=True,backup_metadata=True)
         result_path=qualify_private_storage(Path(body['resultPath']),kind='file')
         result=json.loads(result_path.read_bytes())
         # Path identity only: exact str spellings compared as absolute pathlib Paths, so Windows

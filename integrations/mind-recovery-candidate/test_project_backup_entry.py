@@ -84,7 +84,8 @@ class BackupWindowTests(unittest.TestCase):
             password=self.password,confirmation=self.password)
         f.key_package.write_bytes((custody/'key-enrollment.json').read_bytes())
         self.keys=keys;self.store=package['storeId']
-        proof=Path(__file__).resolve().parents[2].parent/'mesh-workroom-ab/data/sevenzip-tool-proof-20261115.json'
+        explicit=os.environ.get('MIND_SEVENZIP_PROOF')
+        proof=Path(explicit) if explicit is not None else Path(__file__).resolve().parents[2].parent/'mesh-workroom-ab/data/sevenzip-tool-proof-20261115.json'
         tool=json.loads(proof.read_text())['tool']
         destination=Path('E:/App-Backups/Onoes-Mind/Candidates/Existing-store-window-2026-11-16')
         destination.mkdir(parents=True,exist_ok=True)
@@ -144,7 +145,7 @@ class BackupWindowTests(unittest.TestCase):
         self.assertNotIn(self.password,output.getvalue());self.assertNotIn(token,output.getvalue())
         with patch('project_backup_candidate.prompt_archive_password',side_effect=AssertionError('replayed prompt')):
             with self.assertRaises(ValueError):window.main(['--profile',str(self.profile),'--sha',self.sha,'--approval',str(self.approval),'--run'])
-        proof=Path(__file__).resolve().parents[2]/'data/project-backup-window-proof-20261116.json'
+        proof=self.root/'project-backup-window-proof-20261116.json'
         proof.write_text(json.dumps(dict(**result,syntheticOnly=True,existingWrappedKeysUnchanged=True),indent=2)+'\n',encoding='utf-8')
 
     def test_stopped_writer_needs_matching_receipt_and_retired_exact_process(self):

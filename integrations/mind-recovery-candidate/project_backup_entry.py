@@ -15,6 +15,33 @@ HERE=Path(__file__).resolve().parent
 SCHEMA='onoes-mind-existing-backup-window/v1'
 DECISION='approve_exact_mind_existing_backup'
 WINDOWS_LOCAL='windows-local'
+FAILURE_SCHEMA='onoes-mind-backup-failure/v1'
+FAILURE_ERROR_TYPE='BackupHeld'
+FAILURE_OWN_FILE='project_backup_entry.py'
+FAILURE_OWN_FUNCTIONS=frozenset(('require','digest','unique','source_paths','read_profile','checked_profile',
+    'writer_gate','preview','windows_backup_password','verify_completed_archive','run_backup','main','<module>'))
+
+
+def backup_failure_metadata(error):
+    """Return fixed own-source frame metadata for a backup failure, or None; never touch IO."""
+    try:
+        if isinstance(error,SystemExit):return None
+        frames=[]
+        tb=getattr(error,'__traceback__',None)
+        nodes=0
+        while tb is not None and nodes<256:
+            nodes+=1
+            frame=tb.tb_frame
+            if frame.f_globals is globals() and frame.f_code.co_filename==__file__:
+                name=frame.f_code.co_name
+                if name in FAILURE_OWN_FUNCTIONS:
+                    line=tb.tb_lineno
+                    if type(line) is int and line>0:
+                        frames.append(dict(file=FAILURE_OWN_FILE,function=name,line=line))
+            tb=tb.tb_next
+        if not frames:return None
+        return dict(schema=FAILURE_SCHEMA,errorType=FAILURE_ERROR_TYPE,frames=frames[-12:],privateStdioExcluded=True)
+    except Exception:return None
 
 
 def require(ok):
@@ -304,6 +331,8 @@ def main(argv=None):
 
 if __name__=='__main__':
     try:raise SystemExit(main())
-    except Exception:
+    except Exception as error:
         print('Backup did not complete. Keep this window and its artifacts for Nims. Do not rerun or share a password.',file=sys.stderr)
+        metadata=backup_failure_metadata(error)
+        if metadata is not None:print(json.dumps(metadata,sort_keys=True),file=sys.stderr)
         raise SystemExit(1)
