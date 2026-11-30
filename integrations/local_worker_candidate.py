@@ -108,6 +108,7 @@ def load_task(path, runtime):
     names = allowed + context
     require(len(names) <= 12 and len(set(names)) == len(names), 'Selected file set is too large or duplicated.')
     total = 0
+    originals = {}
     for name in names:
         relative(name)
         p = Path(runtime['source_root']) / name
@@ -116,6 +117,7 @@ def load_task(path, runtime):
         require(not p.exists() or p.stat().st_size <= 256_000, 'Selected file is too large.')
         if p.exists():
             raw = p.read_bytes()
+            originals[name] = raw
             total += len(raw)
             try:
                 raw.decode('utf-8-sig')
@@ -129,6 +131,16 @@ def load_task(path, runtime):
         require(type(check) is dict and check.get('type') in
                 {'text_contains', 'json_fields', 'preserve_suffix', 'python_syntax'} and check.get('path') in names,
                 'Checks must be static/content checks of selected files.')
+    for check in checks:
+        if check.get('type') != 'preserve_suffix':
+            continue
+        require(type(check.get('marker')) is str and check['marker'] != '', 'Invalid preserve_suffix marker.')
+        try:
+            needle = check['marker'].encode('utf-8')
+        except UnicodeEncodeError:
+            raise WorkerHeld('Invalid preserve_suffix marker.') from None
+        raw = originals.get(check['path'])
+        require(raw is not None and raw.count(needle) == 1, 'Invalid preserve_suffix marker.')
     require(type(t.get('repairs', 1)) is int and 0 <= t.get('repairs', 1) <= 1, 'At most one focused repair is admitted.')
     lessons = t.get('lessons', [])
     require(type(lessons) is list and len(lessons) <= 4 and
