@@ -196,6 +196,94 @@ def _qualify_owner_tool_grant_bindings(plan,writer_profile):
     except (KeyError,TypeError,ValueError,AttributeError,OSError,InstallHeld):held()
 
 
+def _qualify_renewal_history(plan,owner,service):
+    """EARLY read-only renewal provenance gate; local metadata and receipt reads only.
+
+    A real reviewed renewal plan selected a historical ADMITTED.json completion
+    receipt, but the live owner renew path requires an ADMIT-ATTEMPT.json
+    attempt receipt carrying schema onoes-cloud-owner-attempt/v1. Hash-only
+    preflight passed and then live admission refused. This gate refuses that
+    mismatch before any downtime can occur: it strictly validates the historical
+    attempt receipt shape and re-computes the service binding fingerprint from
+    the already-verified selected service metadata. Completion is never accepted
+    as attempt proof; no fallback, sibling-guess, SDK import, DB open, key use,
+    custody class, process, network or write happens here, and receipt bytes are
+    never normalized. Malformed input becomes a sanitized hold via _validated.
+    """
+    return _validated(lambda:_qualify_renewal_history_metadata(plan,owner,service))
+
+
+def _qualify_renewal_history_metadata(plan,owner,service):
+    def nonempty(value):return type(value) is str and value!=''
+    def hash64(value):return type(value) is str and re.fullmatch('[a-f0-9]{64}',value) is not None
+    def canonical_file(path):
+        require(type(path) is str and nonempty(path) and os.path.isabs(path))
+        require(not os.path.islink(path))
+        require(os.path.normcase(os.path.normpath(path))==os.path.normcase(path))
+        resolved=Path(path).resolve(strict=True)
+        require(resolved==Path(os.path.normpath(path)))
+        require(os.lstat(path).st_mode&0o170000==0o100000)
+        return Path(path)
+    if type(plan) is not dict or type(owner) is not dict or type(service) is not dict:
+        raise InstallHeld('Cloud installation held; retain the exact owner window and native receipts')
+    require(plan['schema']=='onoes-cloud-renewal-window/v1')
+    require(plan['agentId']=='cyony' and plan['readerPrincipal']=='context-cyony'
+        and plan['sharedProject']=='onoes-mesh')
+    # Both historical anchors: exact {path,sha256}, canonical absolute existing
+    # regular files, then the hash pin must match before the strict read.
+    anchors={}
+    for name in ('historicalAdmission','historicalRevocation'):
+        anchor=owner[name]
+        require(type(anchor) is dict and set(anchor)=={'path','sha256'}
+            and nonempty(anchor['path']) and hash64(anchor['sha256']))
+        location=canonical_file(anchor['path'])
+        require(digest(location)==anchor['sha256'])
+        anchors[name]=location
+    # Historical admission must be an attempt receipt, never a completion:
+    # exact keys, attempt schema, valid identifiers and original references.
+    admission=read(anchors['historicalAdmission'])
+    require(set(admission)=={'schema','attemptId','reviewSha256','bindingSha256'})
+    require(admission['schema']=='onoes-cloud-owner-attempt/v1')
+    require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,95}',admission['attemptId']) is not None
+        and admission['attemptId']!=owner['attemptId'])
+    for name in ('reviewSha256','bindingSha256'):require(hash64(admission[name]))
+    require(admission['reviewSha256']!=plan['owner']['planSha256'])
+    # Revocation receipt: exact keys, exact ordered principals, strict booleans.
+    revocation=read(anchors['historicalRevocation'])
+    require(set(revocation)=={'revokedPrincipals','recordsAndCustodyRetained','retryAuthorized'})
+    require(type(revocation['revokedPrincipals']) is list
+        and revocation['revokedPrincipals']==['cyony','context-cyony'])
+    require(revocation['recordsAndCustodyRetained'] is True and revocation['retryAuthorized'] is False)
+    # Bind the historical attempt fingerprint to the selected service metadata:
+    # exactly one cyony home row and one context-cyony/onoes-mesh reader
+    # binding, same store dictionaries, shared project store scope.
+    homes=service['agentHomeBindings'];readers=service['projectReaderBindings']
+    require(type(homes) is list and type(readers) is list)
+    selected_homes=[]
+    for row in homes:
+        require(type(row) is dict)
+        if row.get('agent_id')=='cyony':selected_homes.append(row)
+    require(len(selected_homes)==1)
+    home=selected_homes[0]
+    require(set(home)=={'store','agent_id'})
+    selected_readers=[]
+    for row in readers:
+        require(type(row) is dict)
+        binding=row.get('binding');require(type(binding) is dict)
+        if binding.get('principal_id')=='context-cyony' and binding.get('project_id')=='onoes-mesh':
+            selected_readers.append(binding)
+    require(len(selected_readers)==1)
+    reader=selected_readers[0]
+    require(set(reader)=={'store','principal_id','project_id'})
+    store=home['store']
+    require(type(store) is dict and reader['store']==store)
+    require(store['scope_id']=='project/onoes-mind/shared')
+    computed=hashlib.sha256(json.dumps({'home':home,'reader':reader},sort_keys=True,
+        separators=(',',':'),allow_nan=False).encode()).hexdigest()
+    require(computed==admission['bindingSha256'])
+    return True
+
+
 def _authorized(auth,plan,pin,legacy):
     if legacy:
         return auth=={'schema':'onoes-cloud-install-authorization/v2','owner':'Eddie',
@@ -433,6 +521,11 @@ class CombinedWindow:
         require(len(homes)==len(readers)==1 and homes[0]['store']==readers[0]['store'])
         require(all(homes[0]['store'][k]==operator[k] for k in (
             'database_path','store_id','environment','authority_ref','file_device','file_inode')))
+        if self._renewal_mode():
+            # EARLY renewal provenance gate: the historical admission receipt
+            # must be an attempt receipt bound to this exact service metadata.
+            # Holds before any downtime, task pause or mutable callback.
+            require(_qualify_renewal_history(self.plan,self.owner_body,service) is True)
         for target,item in self.plan['sourceSelection']['replacements'].items():
             require(self.windows_body['old']['sourcePins'][target]==item['beforeSha256']
                 and self.windows_body['new']['sourcePins'][target]==item['afterSha256']
