@@ -99,7 +99,8 @@ def load_runtime(path, expected):
 
 def load_task(path, runtime):
     t = read_json(path)
-    require(set(t) <= {'schema', 'id', 'instruction', 'allowed_files', 'context_files', 'checks', 'repairs', 'lessons'} and
+    require(set(t) <= {'schema', 'id', 'instruction', 'allowed_files', 'context_files', 'checks', 'repairs', 'lessons',
+                       'tool_budget'} and
             t.get('schema') == 'onoes-local-worker-task/v1', 'Unsupported task schema.')
     require(type(t.get('id')) is str and re.fullmatch('[a-z0-9][a-z0-9-]{2,63}', t['id']), 'Invalid task ID.')
     require(type(t.get('instruction')) is str and 1 <= len(t['instruction']) <= 8000, 'Invalid task instruction.')
@@ -142,12 +143,34 @@ def load_task(path, runtime):
         raw = originals.get(check['path'])
         require(raw is not None and raw.count(needle) == 1, 'Invalid preserve_suffix marker.')
     require(type(t.get('repairs', 1)) is int and 0 <= t.get('repairs', 1) <= 1, 'At most one focused repair is admitted.')
+    if 'tool_budget' in t:
+        require(type(t['tool_budget']) is dict, 'A present tool_budget must be a reviewed object.')
+        tool_budget_limits(t['tool_budget'])
     lessons = t.get('lessons', [])
     require(type(lessons) is list and len(lessons) <= 4 and
             all(type(s) is str and len(s) <= 300 for s in lessons), 'Use at most four short reviewed lessons.')
     require(not Path(path).resolve().is_relative_to(Path(runtime['source_root'])),
             'Task and checker contract must remain outside the editable source.')
     return t
+
+
+def tool_budget_limits(value):
+    """Pure reviewed per-task tool budget; None keeps the default 24/16.
+
+    This is Nims's recorded productive-progress review in the task contract,
+    outside the worker-editable source. It is not model permission to extend
+    itself: no automatic escalation and no retroactive cap change.
+    """
+    if value is None:
+        return (24, 16)
+    require(type(value) is dict and set(value) == {'initial', 'repair', 'review'},
+            'Reviewed tool budget must have exactly initial, repair and review.')
+    initial, repair, review = value['initial'], value['repair'], value['review']
+    require(type(initial) is int and 24 <= initial <= 72, 'Reviewed initial tool budget must be an integer from 24 to 72.')
+    require(type(repair) is int and 16 <= repair <= 48, 'Reviewed repair tool budget must be an integer from 16 to 48.')
+    require(type(review) is str and review.strip() and len(review) <= 600,
+            'A nonempty recorded review (max 600 characters) is required.')
+    return (initial, repair)
 
 
 def module(path, name):
@@ -215,6 +238,42 @@ def file_tool_stop_reason(row, workspace, allowed, readable):
     return None
 
 
+def file_tool_call_card(readable, writable):
+    """Complete shared file-tool call card as one pure prompt fragment.
+
+    Built only from actual admitted runtime file lists; never infers paths.
+    """
+    first = writable[0]
+    return ('File tool call card (relative paths):\n'
+            'The staged workspace is already the current working directory: use exactly one listed '
+            'relative value as file_path in every file tool call; never prepend or copy workspace '
+            'paths from diagnostics.\n'
+            'Read file_path choices: ' + json.dumps(list(readable)) + '\n'
+            'Write/edit file_path choices: ' + json.dumps(list(writable)) + '\n'
+            'Example read input: ' + json.dumps({"file_path": first}) + '\n'
+            'Example write input: ' + json.dumps({'file_path': first,
+                                                  'content': '<complete intended file text>'}) + '\n'
+            'Example edit input: ' + json.dumps({'file_path': first,
+                                                 'old_string': '<exact existing text>',
+                                                 'new_string': '<replacement text>'}) + '\n'
+            'The example only demonstrates the required path; supply the chosen '
+            'tool\'s other required arguments. Context choices are read-only unless also '
+            'listed in allowed_files; not every shown path is writable.\n'
+            'Every read/write/edit, including subsequent edits, needs file_path from the listed relative '
+            'choices. Selected paths are already known; avoid globs and searches. If an edit reports '
+            'old_string absent, read one narrow current snippet then make one corrected edit; do not '
+            'repeat the same failing edit. Stop once the required edits are done; the coordinator runs '
+            'the tests.\n')
+
+
+def with_file_tool_call_card(prompt, readable, writable):
+    """Append the shared call card once; existing card text is never duplicated."""
+    card = file_tool_call_card(readable, writable)
+    if card in prompt:
+        return prompt
+    return prompt + '\n' + card
+
+
 def prompt_for(task, originals, failure=None):
     selected = list(originals)
     context = []
@@ -238,26 +297,7 @@ def prompt_for(task, originals, failure=None):
             'Task:\n<task_instructions>\n' + task['instruction'] + '\n</task_instructions>\n'
             'Coordinator metadata below is for verification only; never copy it into deliverable files.\n'
             'Fixed acceptance checks:\n' + json.dumps(task['checks']) + '\n')
-    text += ('File tool call card (relative paths):\n'
-             'The staged workspace is already the current working directory: use exactly one listed '
-             'relative value as file_path in every file tool call; never prepend or copy workspace '
-             'paths from diagnostics.\n'
-             'Read file_path choices: ' + json.dumps(list(originals)) + '\n'
-             'Write/edit file_path choices: ' + json.dumps(task['allowed_files']) + '\n'
-             'Example read input: ' + json.dumps({"file_path": task['allowed_files'][0]}) + '\n'
-             'Example write input: ' + json.dumps({'file_path': task['allowed_files'][0],
-                                                   'content': '<complete intended file text>'}) + '\n'
-             'Example edit input: ' + json.dumps({'file_path': task['allowed_files'][0],
-                                                  'old_string': '<exact existing text>',
-                                                  'new_string': '<replacement text>'}) + '\n'
-             'The example only demonstrates the required path; supply the chosen '
-             'tool\'s other required arguments. Context choices are read-only unless also '
-             'listed in allowed_files; not every shown path is writable.\n'
-             'Every read/write/edit, including subsequent edits, needs file_path from the listed relative '
-             'choices. Selected paths are already known; avoid globs and searches. If an edit reports '
-             'old_string absent, read one narrow current snippet then make one corrected edit; do not '
-             'repeat the same failing edit. Stop once the required edits are done; the coordinator runs '
-             'the tests.\n')
+    text += file_tool_call_card(list(originals), task['allowed_files'])
     if task.get('lessons'):
         text += '\nReviewed task-specific lessons:\n' + '\n'.join(task['lessons']) + '\n'
     if failure:
@@ -272,7 +312,10 @@ def call_dsh(runtime, workspace, evidence, prompt, attempt):
     guard_module = module(runtime['guard']['path'], 'pinned_local_worker_guard')
     allowed = {s.casefold() for s in runtime['task_allowed_files']}
     readable = {s.casefold() for s in runtime['task_selected_files']}
-    tools, seconds = (24, 180) if attempt == 1 else (16, 120)
+    initial, repair = tool_budget_limits(runtime.get('task_tool_budget'))
+    tools, seconds = (initial if attempt == 1 else repair), (180 if attempt == 1 else 120)
+    # Direct/manual repairs bypass prompt_for; add the same complete card once.
+    prompt = with_file_tool_call_card(prompt, runtime['task_selected_files'], runtime['task_allowed_files'])
     prompt += ('\nActual tool budget: ' + str(tools) + ' tool calls and ' + str(seconds) +
                ' seconds for this attempt. Every read, write and edit counts against this budget. '
                'Stop as soon as the requested edits are complete; no redundant final readback or '
@@ -376,7 +419,8 @@ def run_task(task_path, runtime_path, expected_sha, *, backend=None, preflight=N
         save(evidence / 'ROUTE.json', observation)
         for number in range(1, task.get('repairs', 1) + 2):
             scoped_runtime = {**runtime, 'task_allowed_files': task['allowed_files'],
-                              'task_selected_files': list(originals)}
+                              'task_selected_files': list(originals),
+                              'task_tool_budget': task.get('tool_budget')}
             answer = (backend or call_dsh)(scoped_runtime, workspace, evidence, prompt_for(task, originals, failure), number)
             attempts.append(answer)
             if answer.get('exitCode') != 0 or answer.get('stopReason') or answer.get('timeout'):
