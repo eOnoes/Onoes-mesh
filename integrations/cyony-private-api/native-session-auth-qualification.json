@@ -1,0 +1,34 @@
+{
+  "schema": "onoes-relay-native-session-auth-qualification/v1",
+  "status": "offline_source_candidate_verified",
+  "scope": "Only native ensure_session401/403 error propagation; no live operator route or permission grant.",
+  "checks": {
+    "mockedNativeClientCasesPassed": 8,
+    "originalSourceAuthCasesCorrectlyFailing": 4,
+    "originalSourceCompatibilityCasesPassing": 4,
+    "onlyEnsureSessionChanged": true,
+    "packagedPatchAppliesToReviewedOriginal": true,
+    "appliedClientBytesEqualTestedQfnOutput": true,
+    "appliedTestAstAndNormalizedTextEqualQfnOutput": true,
+    "testsOnAppliedPatchPassed": 8,
+    "windowsGitReencodedOnlyNewTestLineEndings": true
+  },
+  "source": {
+    "originalSha256": "0fd1452a68cf9a7e937b4a4a1636fc5fa46ab196e5b06496720a4f11de5f6dcc",
+    "candidateSha256": "945dc65d6b49b83e5d760e118c91182229676bf4c74ee8226a5c59b2a1583ca6",
+    "patchSha256": "d20eb02435b111b3d95154dd19af219c273b804858b025a1c231e3db99120dd4"
+  },
+  "localCommands": [
+    "python -I -B -m unittest discover -s <patched-relay-copy> -p test_cyony_native_session_auth.py -v",
+    "git apply --check <relay-native-session-auth.patch>"
+  ],
+  "qfn": {
+    "jobCount": 1,
+    "originalTools": 15,
+    "focusedRepairTools": 7,
+    "nimsImplementationEdits": 0
+  },
+  "deployment": "Not installed; native Cyony operator connection and fresh remote inspection still required.",
+  "liveMemoryScopesChanged": false,
+  "modelOrSdkCopies": 0
+}

@@ -1,0 +1,339 @@
+--- a/relay_hermes.py
++++ b/relay_hermes.py
+@@ -279,6 +279,11 @@
+             return True
+         if response.status_code == 409:
+             return True
++        if response.status_code in (401, 403):
++            # Authentication rejected: fail loudly and immediately. Never fall
++            # into the broad 4xx retry below - an unlabelled retry cannot fix a
++            # bad key, and returning False would hide the real failure.
++            self._raise_for_status(response, "session create")
+         if response.status_code in (404, 405, 501):
+             # Sessions API absent: /v1/runs still creates its own row on first use.
+             return False
+@@ -290,6 +295,11 @@
+                 headers=self._headers({"Content-Type": "application/json"}),
+                 json={"id": session_id},
+             )
++            if retry.status_code in (401, 403):
++                # Same auth rule as the labelled create: an unlabelled retry
++                # cannot fix a bad key, so surface the auth failure instead of
++                # silently returning False.
++                self._raise_for_status(retry, "session create")
+             return retry.status_code < 400 or retry.status_code == 409
+         self._raise_for_status(response, "session create")
+         return True
+
+--- a/test_cyony_native_session_auth.py
++++ b/test_cyony_native_session_auth.py
+@@ -0,0 +1,309 @@
++"""Offline regression tests for ``HermesRunsClient.ensure_session`` auth handling.
++
++These tests drive the real ``relay_hermes`` module through ``httpx.MockTransport``
++only: no sockets, no live gateway, no real credentials. The single fixture value
++below is a fake key used purely to exercise the Authorization header path.
++
++Covered behaviour:
++
++* create 401 / 403 after a lookup 404 -> ``HermesError`` with the exact status,
++  exactly one GET + one POST, no unlabelled retry, no run submission.
++* create 400 (title collision) -> exactly one unlabelled retry, 201 -> True.
++* create 400 then the unlabelled retry 401 / 403 -> ``HermesError`` with the
++  exact status, exactly one GET + two POSTs, no third request, no run submission.
++* create 409 (duplicate) -> True, no retry.
++* create 501 (sessions API unsupported) -> False, no retry.
++* lookup 200 -> True and no POST at all.
++"""
++from __future__ import annotations
++
++import json
++import unittest
++
++import httpx
++
++import relay_hermes
++from relay_hermes import HermesError, HermesRunsClient
++
++BASE_URL = "http://hermes.test"
++FAKE_KEY = "fake-fixture-key-not-a-real-secret"
++SESSION_ID = "sess-cyony-1"
++
++
++class _Recorder:
++    """Collects every request the client makes so tests can assert on counts."""
++
++    def __init__(self) -> None:
++        self.requests: list[httpx.Request] = []
++
++    def record(self, request: httpx.Request) -> None:
++        self.requests.append(request)
++
++    def of(self, method: str) -> list[httpx.Request]:
++        return [r for r in self.requests if r.method.upper() == method.upper()]
++
++    @property
++    def posts(self) -> list[httpx.Request]:
++        return self.of("POST")
++
++    @property
++    def gets(self) -> list[httpx.Request]:
++        return self.of("GET")
++
++    def json_bodies(self) -> list[dict]:
++        bodies = []
++        for request in self.requests:
++            raw = request.content
++            if raw:
++                try:
++                    bodies.append(json.loads(raw.decode("utf-8")))
++                except (ValueError, UnicodeDecodeError):
++                    bodies.append({})
++        return bodies
++
++    def session_create_bodies(self) -> list[dict]:
++        return [
++            json.loads(r.content.decode("utf-8"))
++            for r in self.posts
++            if r.url.path.endswith("/api/sessions") and r.content
++        ]
++
++
++def _make_client(sync_handler, recorder: _Recorder) -> HermesRunsClient:
++    """Build a client whose transport is a MockTransport, with no network path.
++
++    ``httpx.AsyncClient`` needs an async handler, so the plain sync stub below is
++    wrapped rather than duplicated across the six cases.
++    """
++
++    async def handler(request: httpx.Request) -> httpx.Response:
++        return sync_handler(request)
++
++    transport = httpx.MockTransport(handler)
++
++    client = HermesRunsClient(BASE_URL, FAKE_KEY, model="hermes-test")
++
++    async def _client() -> httpx.AsyncClient:
++        if client._client is None or client._client.is_closed:
++            client._client = httpx.AsyncClient(
++                transport=transport, timeout=httpx.Timeout(5.0)
++            )
++        return client._client
++
++    client.client = _client  # type: ignore[method-assign]
++    return client
++
++
++def _error_response(request: httpx.Request, status: int, code: str = "") -> httpx.Response:
++    return httpx.Response(
++        status,
++        json={"error": {"message": "gateway says no", "code": code}},
++    )
++
++
++class EnsureSessionAuthTests(unittest.IsolatedAsyncioTestCase):
++    async def _ensure(self, client: HermesRunsClient) -> bool:
++        return await client.ensure_session(SESSION_ID, title="Cyony chat")
++
++    # ------------------------------------------------------- auth rejection --
++    async def test_create_401_raises_immediately(self) -> None:
++        recorder = _Recorder()
++
++        def handler(request: httpx.Request) -> httpx.Response:
++            recorder.record(request)
++            if request.method == "GET":
++                return httpx.Response(404, json={"error": {"message": "no such session"}})
++            return _error_response(request, 401, "unauthorized")
++
++        client = _make_client(handler, recorder)
++        with self.assertRaises(HermesError) as caught:
++            await self._ensure(client)
++        await client.aclose()
++
++        self.assertEqual(caught.exception.status, 401)
++        self.assertEqual(caught.exception.code, "unauthorized")
++        self.assertEqual(recorder.gets[0].url.path, f"/api/sessions/{SESSION_ID}")
++        self.assertEqual(len(recorder.gets), 1)
++        self.assertEqual(len(recorder.posts), 1)
++        self.assertEqual(recorder.posts[0].url.path, "/api/sessions")
++        # No unlabelled retry and no run submission.
++        self.assertEqual(len(recorder.requests), 2)
++        self.assertFalse(any(r.url.path.startswith("/v1/runs") for r in recorder.requests))
++
++    async def test_create_403_raises_immediately(self) -> None:
++        recorder = _Recorder()
++
++        def handler(request: httpx.Request) -> httpx.Response:
++            recorder.record(request)
++            if request.method == "GET":
++                return httpx.Response(404, json={"error": {"message": "no such session"}})
++            return _error_response(request, 403, "forbidden_scope")
++
++        client = _make_client(handler, recorder)
++        with self.assertRaises(HermesError) as caught:
++            await self._ensure(client)
++        await client.aclose()
++
++        self.assertEqual(caught.exception.status, 403)
++        self.assertEqual(recorder.gets[0].url.path, f"/api/sessions/{SESSION_ID}")
++        # The gateway-returned code wins over the default label.
++        self.assertEqual(caught.exception.code, "forbidden_scope")
++        self.assertEqual(len(recorder.gets), 1)
++        self.assertEqual(len(recorder.posts), 1)
++        self.assertEqual(len(recorder.requests), 2)
++        self.assertFalse(any(r.url.path.startswith("/v1/runs") for r in recorder.requests))
++
++    # ------------------------------------------------------ label collision --
++    async def test_create_400_retries_once_unlabelled(self) -> None:
++        recorder = _Recorder()
++
++        def handler(request: httpx.Request) -> httpx.Response:
++            recorder.record(request)
++            if request.method == "GET":
++                return httpx.Response(404, json={"error": {"message": "no such session"}})
++            body = json.loads(request.content.decode("utf-8"))
++            if "title" in body:
++                return _error_response(request, 400, "title_in_use")
++            return httpx.Response(201, json={"id": body["id"]})
++
++        client = _make_client(handler, recorder)
++        result = await self._ensure(client)
++        await client.aclose()
++
++        self.assertTrue(result)
++        self.assertEqual(len(recorder.gets), 1)
++        self.assertEqual(len(recorder.posts), 2)
++        bodies = recorder.session_create_bodies()
++        self.assertEqual(len(bodies), 2)
++        self.assertEqual(bodies[0], {"id": SESSION_ID, "title": "Cyony chat"})
++        # The retry must be unlabelled.
++        self.assertEqual(bodies[1], {"id": SESSION_ID})
++        self.assertEqual(
++            [r.url.path for r in recorder.posts], ["/api/sessions", "/api/sessions"]
++        )
++
++    # --------------------------------------- auth rejected on the retry POST --
++    async def test_retry_401_raises_not_false(self) -> None:
++        recorder = _Recorder()
++
++        def handler(request: httpx.Request) -> httpx.Response:
++            recorder.record(request)
++            if request.method == "GET":
++                return httpx.Response(404, json={"error": {"message": "no such session"}})
++            body = json.loads(request.content.decode("utf-8"))
++            if "title" in body:
++                return _error_response(request, 400, "title_in_use")
++            return _error_response(request, 401, "unauthorized")
++
++        client = _make_client(handler, recorder)
++        with self.assertRaises(HermesError) as caught:
++            await self._ensure(client)
++        await client.aclose()
++
++        self.assertEqual(caught.exception.status, 401)
++        self.assertEqual(caught.exception.code, "unauthorized")
++        self.assertEqual(recorder.gets[0].url.path, f"/api/sessions/{SESSION_ID}")
++        self.assertEqual(len(recorder.gets), 1)
++        # Exactly the labelled create plus one unlabelled retry - no third request.
++        self.assertEqual(len(recorder.posts), 2)
++        self.assertEqual(len(recorder.requests), 3)
++        bodies = recorder.session_create_bodies()
++        self.assertEqual(len(bodies), 2)
++        self.assertEqual(bodies[0], {"id": SESSION_ID, "title": "Cyony chat"})
++        self.assertEqual(bodies[1], {"id": SESSION_ID})
++        self.assertEqual(
++            [r.url.path for r in recorder.posts], ["/api/sessions", "/api/sessions"]
++        )
++        self.assertFalse(any(r.url.path.startswith("/v1/runs") for r in recorder.requests))
++
++    async def test_retry_403_raises_not_false(self) -> None:
++        recorder = _Recorder()
++
++        def handler(request: httpx.Request) -> httpx.Response:
++            recorder.record(request)
++            if request.method == "GET":
++                return httpx.Response(404, json={"error": {"message": "no such session"}})
++            body = json.loads(request.content.decode("utf-8"))
++            if "title" in body:
++                return _error_response(request, 400, "title_in_use")
++            return _error_response(request, 403, "forbidden_scope")
++
++        client = _make_client(handler, recorder)
++        with self.assertRaises(HermesError) as caught:
++            await self._ensure(client)
++        await client.aclose()
++
++        self.assertEqual(caught.exception.status, 403)
++        self.assertEqual(caught.exception.code, "forbidden_scope")
++        self.assertEqual(recorder.gets[0].url.path, f"/api/sessions/{SESSION_ID}")
++        self.assertEqual(len(recorder.gets), 1)
++        self.assertEqual(len(recorder.posts), 2)
++        self.assertEqual(len(recorder.requests), 3)
++        bodies = recorder.session_create_bodies()
++        self.assertEqual(len(bodies), 2)
++        self.assertEqual(bodies[0], {"id": SESSION_ID, "title": "Cyony chat"})
++        self.assertEqual(bodies[1], {"id": SESSION_ID})
++        self.assertEqual(
++            [r.url.path for r in recorder.posts], ["/api/sessions", "/api/sessions"]
++        )
++        self.assertFalse(any(r.url.path.startswith("/v1/runs") for r in recorder.requests))
++
++    # ----------------------------------------------------------- duplicate --
++    async def test_create_409_is_benign_duplicate(self) -> None:
++        recorder = _Recorder()
++
++        def handler(request: httpx.Request) -> httpx.Response:
++            recorder.record(request)
++            if request.method == "GET":
++                return httpx.Response(404, json={"error": {"message": "no such session"}})
++            return _error_response(request, 409, "duplicate")
++
++        client = _make_client(handler, recorder)
++        result = await self._ensure(client)
++        await client.aclose()
++
++        self.assertTrue(result)
++        self.assertEqual(len(recorder.gets), 1)
++        self.assertEqual(len(recorder.posts), 1)
++        self.assertEqual(len(recorder.requests), 2)
++
++    # --------------------------------------------------------- unsupported --
++    async def test_create_501_reports_unsupported(self) -> None:
++        recorder = _Recorder()
++
++        def handler(request: httpx.Request) -> httpx.Response:
++            recorder.record(request)
++            if request.method == "GET":
++                return httpx.Response(404, json={"error": {"message": "no such session"}})
++            return httpx.Response(501, json={"error": {"message": "sessions api not implemented"}})
++
++        client = _make_client(handler, recorder)
++        result = await self._ensure(client)
++        await client.aclose()
++
++        self.assertFalse(result)
++        self.assertEqual(len(recorder.gets), 1)
++        self.assertEqual(len(recorder.posts), 1)
++        self.assertEqual(len(recorder.requests), 2)
++
++    # ------------------------------------------------------ lookup succeeds --
++    async def test_lookup_200_creates_nothing(self) -> None:
++        recorder = _Recorder()
++
++        def handler(request: httpx.Request) -> httpx.Response:
++            recorder.record(request)
++            return httpx.Response(200, json={"id": SESSION_ID})
++
++        client = _make_client(handler, recorder)
++        result = await self._ensure(client)
++        await client.aclose()
++
++        self.assertTrue(result)
++        self.assertEqual(len(recorder.gets), 1)
++        self.assertEqual(recorder.gets[0].url.path, f"/api/sessions/{SESSION_ID}")
++        self.assertEqual(len(recorder.posts), 0)
++        self.assertEqual(recorder.json_bodies(), [])
++
++
++if __name__ == "__main__":
++    unittest.main()
