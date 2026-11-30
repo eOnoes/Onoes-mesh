@@ -1,0 +1,19 @@
+{
+  "schema": "onoes-relay-history-qualification/v1",
+  "scope": "Source-level saved-history regression for the existing backend cutover candidate",
+  "tests": 4,
+  "passed": 4,
+  "mutationFailures": 2,
+  "mutationErrors": 0,
+  "missingExplicitSourceRejected": true,
+  "temporarySqliteOnly": true,
+  "liveServerImported": false,
+  "realChatDataOpened": false,
+  "sourceChangedByNims": false,
+  "workerOriginalCalls": 23,
+  "workerFocusedRepairCalls": 17,
+  "focusedRepairLimit": 16,
+  "focusedRepairGuardStopPreserved": true,
+  "artifactIndependentlyAcceptedAfterGuardStop": true,
+  "liveCutoverQualified": false
+}

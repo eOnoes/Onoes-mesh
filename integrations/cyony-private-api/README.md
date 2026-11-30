@@ -82,3 +82,14 @@ the actual network before activation. Relevant primary references:
 
 Live identities, addresses, configuration bytes, credentials and evidence belong
 in private deployment records, outside this source package.
+
+## Saved-history cutover regression
+
+Set `RELAY_HISTORY_SOURCE` explicitly to the reviewed Relay source directory, then run
+`python -B test_relay_backend_history.py -v`. The four standard-library checks use
+only temporary SQLite stores and compile the actual `bootstrap_conversations`
+function without importing the live server. They cover A2A-to-Hermes history,
+selected conversations across reopen, old-conversation retention and agent
+isolation. A deliberate old history-loading condition fails two assertions.
+The test requires its source directory and refuses a missing one. These are
+source-level regressions; they do not establish live routing or owner acceptance.
