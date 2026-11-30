@@ -59,13 +59,30 @@ def unique(pairs):
     return out
 
 
-def source_paths(runtime):
+def _recovery_source(value=None):
+    """Return HERE by default; otherwise require an absolute canonical existing helper-family directory."""
+    if value is None:return HERE
+    require(type(value) is str and value);path=Path(value)
+    require(path.is_absolute() and path.is_dir())
+    require(path.resolve(strict=True)==path)
+    require((path/'project_backup_entry.py').is_file())
+    return path
+
+
+def source_paths(runtime,*,recovery_source=None):
     require(type(runtime) is dict and set(runtime)=={'python','pwsh','mindSource'})
     base=Path(runtime['mindSource'])
     require(base.is_absolute() and base.resolve()==base and (base/'onoes_mind/__init__.py').is_file())
     paths={Path(runtime['python']).resolve(),Path(runtime['pwsh']).resolve()}
-    paths.update(p for p in HERE.glob('*.py') if not p.name.startswith('test'))
-    paths.update(HERE.glob('*.ps1'))
+    family=_recovery_source(recovery_source)
+    if family==HERE:
+        paths.update(p for p in HERE.glob('*.py') if not p.name.startswith('test'))
+        paths.update(HERE.glob('*.ps1'))
+    else:
+        paths.update(p for p in family.glob('*.py') if not p.name.startswith('test'))
+        paths.update(family.glob('*.ps1'))
+        paths.discard(family/'project_backup_entry.py')
+        paths.add(Path(__file__).resolve())
     for pattern in ('*.py','*.mjs','*.ps1','migrations/*.sql'):
         paths.update((base/'onoes_mind').glob(pattern))
     return paths
@@ -77,16 +94,18 @@ def read_profile(path,expected_sha):
     with path.open('rb') as stream:raw=stream.read(65537)
     require(len(raw)<=65536 and hashlib.sha256(raw).hexdigest()==expected_sha)
     p=json.loads(raw,object_pairs_hook=unique)
-    require(type(p) is dict and set(p)-{'archiveCredentialMode'}=={'schema','ownerSid','runtime','sourceHashes','binding',
+    require(type(p) is dict and set(p)-{'archiveCredentialMode','recoverySource'}=={'schema','ownerSid','runtime','sourceHashes','binding',
         'keyEnrollmentPath','authorityBindingPath','historyPath','sourceDirectory','stagingDirectory',
         'rehearsalDirectory','encryptedBackup','archiveTool','attemptPath','resultPath','reviewRef','writerGate'}
         and p['schema']==SCHEMA and p.get('archiveCredentialMode','operator') in ('operator',WINDOWS_LOCAL))
-    pins=p['sourceHashes'];require(type(pins) is dict and {Path(n) for n in pins}==source_paths(p['runtime'])
+    if 'recoverySource' in p:require(type(p['recoverySource']) is str and p['recoverySource'])
+    family=_recovery_source(p.get('recoverySource'))
+    pins=p['sourceHashes'];require(type(pins) is dict and {Path(n) for n in pins}==source_paths(p['runtime'],recovery_source=p.get('recoverySource'))
         and all(type(h) is str and re.fullmatch('[a-f0-9]{64}',h) and digest(n)==h for n,h in pins.items())
         and Path(p['runtime']['python']).resolve()==Path(sys.executable).resolve())
-    sys.path.insert(0,str(HERE));sys.path.insert(0,p['runtime']['mindSource'])
+    sys.path.insert(0,str(family));sys.path.insert(0,p['runtime']['mindSource'])
     for name,expected in [('onoes_mind',Path(p['runtime']['mindSource'])/'onoes_mind/__init__.py'),
-        *[(n,HERE/(n+'.py')) for n in ('recall_process_candidate','project_backup_candidate',
+        *[(n,family/(n+'.py')) for n in ('recall_process_candidate','project_backup_candidate',
             'checkpointed_ledger_candidate','checkpoint_candidate','persistent_authority','operator_setup_entry','encrypted_backup_candidate')]]:
         spec=importlib.util.find_spec(name);require(spec is not None and Path(spec.origin).resolve()==expected)
     from onoes_mind.enrollment_store import qualify_private_storage
