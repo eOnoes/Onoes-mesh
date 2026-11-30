@@ -284,6 +284,50 @@ def _qualify_renewal_history_metadata(plan,owner,service):
     return True
 
 
+def _qualify_backup_writer_gates(before_profile,after_profile):
+    """EARLY metadata-only backup writer-gate guard; pure comparison, no I/O.
+
+    The combined flow retires the OLD Windows/reader/writer, takes the before
+    backup, admits/renews, takes the after backup and only then starts the NEW
+    Windows/reader/writer. An after-backup profile whose writerGate referenced
+    the NEW writer (kind stopped) named receipts that never existed: the real
+    original-writer stop receipt lives in the before profile. This gate accepts
+    only exact stopped kind, a strict {kind,attemptPath,readyPath,profileSha256}
+    gate dict, canonical absolute nonempty receipt paths without traversal,
+    differing attempt/ready paths, a lowercase-64-hex profile hash and strict
+    dictionary equality between the before and after gates. Absent, new or
+    not_started receipts are never accepted as proof the old writer stopped.
+    No receipt file contents are inspected here — the original writer is still
+    live at preflight and actual stop proof stays the backup runtime's job.
+    Malformed input becomes a sanitized hold via _validated; supplied data is
+    never echoed in error text.
+    """
+    return _validated(lambda:_qualify_backup_writer_gates_metadata(before_profile,after_profile))
+
+
+def _qualify_backup_writer_gates_metadata(before_profile,after_profile):
+    def held():raise InstallHeld('Cloud installation held; retain the exact owner window and native receipts')
+    def hash64(value):return type(value) is str and re.fullmatch('[a-f0-9]{64}',value) is not None
+    def canonical_path(value):
+        require(type(value) is str and value!='')
+        path=Path(value)
+        require(path.is_absolute() and not path.is_reserved())
+        require(not any(part=='..' for part in path.parts))
+        require(value==str(path))
+        return path
+    if type(before_profile) is not dict or type(after_profile) is not dict:held()
+    for profile in (before_profile,after_profile):
+        gate=profile['writerGate']
+        require(type(gate) is dict and set(gate)=={'kind','attemptPath','readyPath','profileSha256'})
+        require(gate['kind']=='stopped')
+        attempt=canonical_path(gate['attemptPath']);ready=canonical_path(gate['readyPath'])
+        require(attempt!=ready and hash64(gate['profileSha256']))
+    # Same original writer receipts and profile hash in both profiles; strict
+    # dictionary equality admits no unreviewed path aliases.
+    require(before_profile['writerGate']==after_profile['writerGate'])
+    return True
+
+
 def _authorized(auth,plan,pin,legacy):
     if legacy:
         return auth=={'schema':'onoes-cloud-install-authorization/v2','owner':'Eddie',
@@ -497,6 +541,7 @@ class CombinedWindow:
         else:
             require(owner_auth=={'schema':'onoes-cloud-owner-operation-authorization/v1','owner':'Eddie',
                 'decision':DECISION,'planSha256':self.plan['owner']['planSha256']})
+        pinned_profiles={}
         for which in ('before','after'):
             value=self.plan['backups'][which]
             require(digest(value['entryPath'])==value['entrySha256']
@@ -507,6 +552,12 @@ class CombinedWindow:
                 and profile['resultPath']==value['resultPath']
                 and not os.path.lexists(profile['resultPath']) and not os.path.lexists(profile['attemptPath']))
             if which=='before':_qualify_owner_backup_bindings(self.plan,self.owner_body,profile)
+            pinned_profiles[which]=profile
+        # EARLY writer-gate metadata guard: the after-backup profile must name
+        # exactly the original writer stop receipts already pinned in the before
+        # profile, never the not-yet-started new writer. Metadata only; actual
+        # stop proof remains the unchanged backup runtime responsibility.
+        require(_qualify_backup_writer_gates(pinned_profiles['before'],pinned_profiles['after']) is True)
         operator=read(self.owner_body['operator']['path'])['binding']
         require(all(self.plan['canonicalBinding'][k]==operator[k] for k in (
             'database_path','store_id','environment','authority_ref','file_device','file_inode')))
