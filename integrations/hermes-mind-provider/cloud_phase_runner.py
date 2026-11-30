@@ -64,6 +64,14 @@ FAILURE_METADATA_RENEWAL_FRAME_FUNCTIONS=('<module>','require','sha','digest','p
 # renewal entry basename. They are deliberately NOT appended to the legacy
 # FAILURE_METADATA_ERROR_TYPES list; the second tuple is parsed separately.
 FAILURE_METADATA_RENEWAL_ERROR_TYPES=('RenewalDeliveryHeld','PackageConflict')
+# SEPARATE exact qualification shape, parsed independently: the legacy three
+# keys PLUS qualificationStage, the exact trusted qualification error name and
+# the fixed six-stage enum. This never joins the legacy/renewal error tuples and
+# demands ONLY renewal-entry frames.
+FAILURE_METADATA_QUALIFICATION_ERROR_TYPE='ClientQualificationHeld'
+FAILURE_METADATA_QUALIFICATION_STAGES=('boundary','private-provider','private-initialize','private-recall',
+    'shared-mcp','receipt')
+FAILURE_METADATA_QUALIFICATION_KEYS=FAILURE_METADATA_KEYS+('qualificationStage',)
 
 
 def _reject_duplicate_keys(pairs):
@@ -105,7 +113,10 @@ def parse_failure_metadata(stderr):
     """Return only the pinned entry's trusted sanitized summary, else None.
 
     Exact bytes, bounded size, strict UTF-8, strict JSON with exact keys, a
-    true privacy flag, an allow-listed error type and safe frames only. Any
+    true privacy flag, an allow-listed error type and safe frames only. The
+    separate exact qualification shape (old three keys PLUS a fixed stage, the
+    trusted qualification error name and renewal-entry frames only) is accepted
+    independently; every legacy three-key path is byte-for-byte unchanged. Any
     ambiguity (two or more valid lines) yields None. Raw stderr never escapes.
     """
     if type(stderr) is not bytes or len(stderr)>FAILURE_METADATA_MAX_BYTES:return None
@@ -118,15 +129,28 @@ def parse_failure_metadata(stderr):
         if not stripped.startswith('{') or not stripped.endswith('}'):continue
         try:candidate=json.loads(stripped,object_pairs_hook=_reject_duplicate_keys)
         except (ValueError,RecursionError):continue
-        if type(candidate) is not dict or set(candidate)!=set(FAILURE_METADATA_KEYS):continue
-        if candidate['messagesAndLocalsExcluded'] is not True:continue
+        if type(candidate) is not dict or candidate.get('messagesAndLocalsExcluded') is not True:continue
+        keys=set(candidate)
+        frames=candidate['frames'] if 'frames' in candidate else None
+        if type(frames) is not list or not 1<=len(frames)<=FAILURE_METADATA_MAX_FRAMES:continue
+        if not all(_valid_failure_frame(f) for f in frames):continue
+        if keys==set(FAILURE_METADATA_QUALIFICATION_KEYS):
+            # Separate exact qualification shape: old three keys PLUS the fixed
+            # stage. Any legacy/renewal error name here is refused; a legacy
+            # name carrying a stage takes no branch below and stays None.
+            if candidate['errorType']!=FAILURE_METADATA_QUALIFICATION_ERROR_TYPE:continue
+            if (type(candidate['qualificationStage']) is not str
+                or candidate['qualificationStage'] not in FAILURE_METADATA_QUALIFICATION_STAGES
+                or not all(f['file'] in FAILURE_METADATA_RENEWAL_ENTRY_BASENAMES for f in frames)):continue
+            found.append({'errorType':candidate['errorType'],
+                'messagesAndLocalsExcluded':True,'qualificationStage':candidate['qualificationStage'],
+                'frames':[dict(f) for f in frames]})
+            continue
+        if keys!=set(FAILURE_METADATA_KEYS):continue
         # Existing legacy names first, then the separate fixed renewal tuple; an
         # unknown name stays None either way.
         if (candidate['errorType'] not in FAILURE_METADATA_ERROR_TYPES
             and candidate['errorType'] not in FAILURE_METADATA_RENEWAL_ERROR_TYPES):continue
-        frames=candidate['frames']
-        if type(frames) is not list or not 1<=len(frames)<=FAILURE_METADATA_MAX_FRAMES:continue
-        if not all(_valid_failure_frame(f) for f in frames):continue
         # A renewal-only error name is trusted ONLY when every frame belongs to
         # the exact renewal entry basename; any old client/gateway/owner frame or
         # a mixed frame set yields None. Old error types keep old behaviour.

@@ -194,7 +194,9 @@ def _run_checked(phase,pin,context):
         return {'verified':True,'gatewayReleased':False}
     if phase=='qualify-held':
         delivered(plan,layout)
-        return core.qualify_selected_profiles(plan,layout.descriptor(),held)
+        # Fixed qualification stage only: the trusted core raises its own
+        # ClientQualificationHeld; no real connection failure is inferred or fixed.
+        return core.qualify_selected_profiles(plan,layout.descriptor(),held,diagnostics=True)
     # Original config differs: require the real confirmed switch receipt.
     receipt=read(evidence/'RENEWAL-CONFIG-SELECTED.json')
     api,prepared=switch_plan(plan,layout,restore=True)
@@ -211,6 +213,27 @@ def run(phase,plan_path,pin,auth_path):
         return _run_checked(phase,pin,context)
 
 
+QUALIFICATION_STAGES=('boundary','private-provider','private-initialize','private-recall',
+    'shared-mcp','receipt')
+
+
+def failure_metadata(error):
+    """Return only trusted own frames and an optional fixed qualification stage."""
+    own=[{'file':Path(f.filename).name,'function':f.name,'line':f.lineno}
+        for f in traceback.extract_tb(error.__traceback__)
+        if Path(f.filename).name==Path(__file__).name]
+    payload={'errorType':type(error).__name__,'frames':own[-12:],
+        'messagesAndLocalsExcluded':True}
+    core=sys.modules.get('cloud_client_entry')
+    trusted=getattr(core,'ClientQualificationHeld',None)
+    if (type(trusted) is type and type(error) is trusted
+        and getattr(core,'QUALIFICATION_STAGES',())==QUALIFICATION_STAGES):
+        stage=getattr(error,'qualification_stage',None)
+        if type(stage) is str and stage in QUALIFICATION_STAGES:
+            payload['qualificationStage']=stage
+    return payload
+
+
 if __name__=='__main__':
     try:
         require(len(sys.argv)==5)
@@ -220,8 +243,8 @@ if __name__=='__main__':
         # Keep only this entry's own operation callsite frames; external SDK or
         # stdlib filenames, functions and private paths never reach the payload.
         # No extra filesystem resolve/read happens inside this handler.
-        own=[{'file':Path(f.filename).name,'function':f.name,'line':f.lineno}
-            for f in traceback.extract_tb(error.__traceback__) if Path(f.filename).name==Path(__file__).name]
-        print(json.dumps({'errorType':type(error).__name__,'frames':own[-12:],
-            'messagesAndLocalsExcluded':True}),file=sys.stderr)
+
+        payload=failure_metadata(error)
+
+        print(json.dumps(payload,sort_keys=True),file=sys.stderr)
         raise SystemExit(1)

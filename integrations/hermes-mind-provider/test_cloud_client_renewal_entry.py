@@ -163,8 +163,9 @@ if mode=='drift-before-qualify':
     print(json.dumps({'passed':True,'nativeDriftHeldBeforeQualify':True,
         'restoreIndependent':True,'providerDelegationReached':False}));raise SystemExit(0)
 captured=[];original_qualify=core.qualify_selected_profiles
-def qualify(p,descriptor,callback):
+def qualify(p,descriptor,callback,*,diagnostics=False):
     assert p is plan and descriptor==layout.descriptor() and callback() is True
+    assert diagnostics is True  # renewal demands the fixed-stage diagnostics mode
     captured.append(True);return {'verified':True,'delegationOnly':True}
 core.qualify_selected_profiles=qualify
 try:assert phase('qualify-held')['delegationOnly'] is True

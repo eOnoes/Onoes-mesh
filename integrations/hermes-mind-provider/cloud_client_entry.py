@@ -16,6 +16,18 @@ def require(ok):
     if not ok:raise ClientHeld('Cloud client operation is unconfirmed; preserve the original window')
 
 
+QUALIFICATION_STAGES=('boundary','private-provider','private-initialize','private-recall',
+    'shared-mcp','receipt')
+
+
+class ClientQualificationHeld(ClientHeld):
+    """Sanitized qualification-stage marker; carries no supplied data or cause text."""
+    def __init__(self,qualification_stage):
+        require(type(qualification_stage) is str and qualification_stage in QUALIFICATION_STAGES)
+        super().__init__('Cloud client qualification is unconfirmed; preserve the original window')
+        self.qualification_stage=qualification_stage
+
+
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def digest(path):return sha(Path(path).read_bytes())
 
@@ -273,39 +285,59 @@ def _run_checked(phase,pin,context):
     return qualify_selected_profiles(plan,package.descriptor(),held)
 
 
-def qualify_selected_profiles(plan,meta,held):
+def qualify_selected_profiles(plan,meta,held,*,diagnostics=False):
     """Qualify the explicitly selected profile metadata under the native hold.
 
     The caller must already have verified the installed public code, the
     explicit selected profile bytes/metadata and the source-pinned owner plan.
     This is a finite qualification, never CLI or activation authority.
+
+    Default mode preserves valid native behavior, with an explicit final True hold.
+    diagnostics=True
+    only re-wraps any failure in ClientQualificationHeld with the fixed stage;
+    every guard, call, subprocess argument and receipt stays identical. The
+    final held callback must confirm True before the receipt is saved in both
+    modes; a false/unknown hold is never blessed with a receipt.
     """
-    require(type(meta) is dict and held() is True)
-    evidence=Path(plan['evidence']);home=Path(plan['home'])
-    # Qualify the actual configured provider and dedicated stdio MCP connection.
-    require(digest(home/'config.yaml')==plan['selectedConfigurationSha256'])
-    module=sys.modules['onoes_mind_provider']
-    providers=[]
-    class Context:
-        def register_memory_provider(self,provider):providers.append(provider)
-    module.register(Context());require(len(providers)==1 and providers[0].is_available())
-    provider=providers[0];provider.initialize('owner-cloud-readonly-qualification',hermes_home=home)
-    recalled=json.loads(provider.handle_tool_call('onoes_memory',{'action':'recall','kind':'profile'}))
-    require(recalled.get('ok') is True)
-    query=dict(entry=meta['readerEntry'],profile=meta['readerProfile'],sha256=meta['readerProfileSha256'],
-        query=plan['handoffQuery'],recordId=plan['handoffRecordId'],minimumRevision=plan['minimumHandoffRevision'])
-    child=subprocess.run([meta['readerPython'],'-I','-B','-c',MCP_CHECK,json.dumps(query)],
-        capture_output=True,timeout=50)
-    if child.returncode:
-        try:observation=json.loads(child.stdout)
-        except (ValueError,UnicodeError):observation={'diagnostic':'unavailable'}
-        if observation.get('messagesAndLocalsExcluded') is True:
-            print(json.dumps({'mcpQualification':observation}),file=sys.stderr)
-    require(child.returncode==0 and json.loads(child.stdout)['verified'] is True)
-    held();receipt={'schema':'onoes-cloud-held-qualification/v1','planSha256':plan['gateway']['sha256'],
-        'verified':True,'hostReadback':True,'clientReadback':True,'sharedMcpReadback':True,'modelCalls':0}
-    save(evidence/'HELD-QUALIFICATION.json',receipt)
-    return {'verified':True,'privateProviderReadback':True,'sharedMcpReadback':True,'modelCalls':0}
+    require(type(diagnostics) is bool)
+    stage='boundary'
+    try:
+        require(type(meta) is dict and held() is True)
+        evidence=Path(plan['evidence']);home=Path(plan['home'])
+        # Qualify the actual configured provider and dedicated stdio MCP connection.
+        require(digest(home/'config.yaml')==plan['selectedConfigurationSha256'])
+        stage='private-provider'
+        module=sys.modules['onoes_mind_provider']
+        providers=[]
+        class Context:
+            def register_memory_provider(self,provider):providers.append(provider)
+        module.register(Context());require(len(providers)==1 and providers[0].is_available())
+        provider=providers[0]
+        stage='private-initialize'
+        provider.initialize('owner-cloud-readonly-qualification',hermes_home=home)
+        stage='private-recall'
+        recalled=json.loads(provider.handle_tool_call('onoes_memory',{'action':'recall','kind':'profile'}))
+        require(recalled.get('ok') is True)
+        stage='shared-mcp'
+        query=dict(entry=meta['readerEntry'],profile=meta['readerProfile'],sha256=meta['readerProfileSha256'],
+            query=plan['handoffQuery'],recordId=plan['handoffRecordId'],minimumRevision=plan['minimumHandoffRevision'])
+        child=subprocess.run([meta['readerPython'],'-I','-B','-c',MCP_CHECK,json.dumps(query)],
+            capture_output=True,timeout=50)
+        if child.returncode:
+            try:observation=json.loads(child.stdout)
+            except (ValueError,UnicodeError):observation={'diagnostic':'unavailable'}
+            if observation.get('messagesAndLocalsExcluded') is True:
+                print(json.dumps({'mcpQualification':observation}),file=sys.stderr)
+        require(child.returncode==0 and json.loads(child.stdout)['verified'] is True)
+        stage='receipt'
+        require(held() is True)
+        receipt={'schema':'onoes-cloud-held-qualification/v1','planSha256':plan['gateway']['sha256'],
+            'verified':True,'hostReadback':True,'clientReadback':True,'sharedMcpReadback':True,'modelCalls':0}
+        save(evidence/'HELD-QUALIFICATION.json',receipt)
+        return {'verified':True,'privateProviderReadback':True,'sharedMcpReadback':True,'modelCalls':0}
+    except Exception:
+        if not diagnostics:raise
+        raise ClientQualificationHeld(stage) from None
 
 
 def run(phase,plan_path,pin,auth_path):
