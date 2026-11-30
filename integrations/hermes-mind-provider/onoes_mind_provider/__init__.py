@@ -92,7 +92,12 @@ class OnoesMindProvider(MemoryProvider):
             "If a write is unconfirmed, inspect pending and explicitly reconcile the same event; never replace it "
             "with a new event. Do not claim a save without a durable receipt. Do not fall back to native memory "
             "when Mind is unavailable. " +
-            ("For deliberately shared project context/handoffs, use the separately authorized " + shared + " tool."
+            (("For deliberately shared project context/handoffs, use the separately authorized " + shared + " tool. "
+              "If this configured reader appears in Hermes's deferred-tool catalog, use tool_describe with its exact "
+              "advertised name to load the schema, then tool_call to invoke it. Not appearing in the initial tool "
+              "list alone does not establish absence, unavailability or an authorization failure. Discovery grants "
+              "no new permission; never search for or call an unconfigured reader, impersonate an operator, query "
+              "another private home or fall back to native memory.")
              if shared else "Shared project access requires its own authorized reader."))
 
     def prefetch(self, query, *, session_id=""):
