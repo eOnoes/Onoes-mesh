@@ -226,6 +226,163 @@ def parse_backup_failure_metadata(stderr):
     return found[0]
 
 
+# ---------------------------------------------------------------------------
+# Writer-gate metadata OBSERVATION only. The core native backup entry still
+# owns the real writer gate and quiescence proof; this helper merely records
+# fixed yes/no predicate snapshots around the existing native attempt so a lost
+# transient receipt state after rollback is still observable. It is NEVER an
+# authoritative quiescence proof and never bypasses or replaces writer_gate.
+# Output carries ONLY the fixed schema, the fixed boolean predicates below and
+# captureComplete. No raw path, ID, PID, tick, run ID, hash, scope, environment,
+# exception message, stdio or receipt content ever leaves this helper.
+# ---------------------------------------------------------------------------
+BACKUP_WRITER_GATE_SCHEMA='onoes-cloud-backup-writer-gate-metadata/v1'
+BACKUP_WRITER_GATE_RECEIPT_MAX_BYTES=65536
+BACKUP_WRITER_GATE_READ_BYTES=BACKUP_WRITER_GATE_RECEIPT_MAX_BYTES+1
+BACKUP_WRITER_GATE_ATTEMPT_SCHEMA='onoes-mind-project-service-attempt/v1'
+BACKUP_WRITER_GATE_READY_SCHEMA='onoes-mind-project-service-owner/v1'
+BACKUP_WRITER_GATE_RUN_ID=re.compile('[A-Za-z0-9:_-]{1,100}')
+BACKUP_WRITER_GATE_SCOPE=('project','onoes-mind','shared')
+BACKUP_WRITER_GATE_CHECKS=('gateShapeValid','stoppedKind','profileHashValid','receiptPathsCanonical',
+    'attemptRead','readyRead','privateFilesQualified','attemptSchemaValid','attemptStarted',
+    'readySchemaValid','readyStopped','sameProfileHash','expectedProfileHash','sameRunId','runIdValid',
+    'samePid','pidValid','sameCreationTicks','creationTicksValid','storeMatches','environmentMatches',
+    'scopeMatches')
+BACKUP_WRITER_GATE_KEYS=tuple(sorted(set(BACKUP_WRITER_GATE_CHECKS)|
+    {'schema','privateStdioExcluded','authoritativeQuiescenceProof','captureComplete'}))
+
+
+def _writer_gate_shape(gate):
+    if type(gate) is not dict or set(gate)!={'kind','attemptPath','readyPath','profileSha256'}:return False
+    if gate['kind']!='stopped':return False
+    return type(gate['profileSha256']) is str and bool(re.fullmatch('[a-f0-9]{64}',gate['profileSha256']))
+
+
+def _writer_gate_canonical_path(p):
+    if type(p) is not str or not p:return None
+    q=Path(p)
+    # Canonical path only: q.resolve() must equal q itself. Compared as Path
+    # objects (never str spellings) so slash/case variants are not mistaken.
+    if not q.is_absolute() or '..' in q.parts or len(q.parts)<2:return None
+    if q.resolve()!=q:return None
+    if not q.parent.is_dir():return None
+    return q
+
+
+def _writer_gate_int(value):
+    # Exact int (never bool) that is strictly positive.
+    if type(value) is bool or type(value) is not int:return None
+    return value if value>0 else None
+
+
+def _writer_gate_read_receipt(path):
+    """Privately read ONE profile-selected owned receipt; return a dict or None.
+
+    Bounds and strictness mirror the existing parsers: at most 65537 bytes are
+    read, more than 65536 bytes, non-UTF-8 text, duplicate JSON keys and any
+    non-object document are all refused. The caller decides which flag to set;
+    nothing here raises and nothing here echoes receipt content.
+    """
+    from onoes_mind.enrollment_store import qualify_private_storage
+    qualified=qualify_private_storage(path,kind='file')
+    with Path(qualified).open('rb') as stream:raw=stream.read(BACKUP_WRITER_GATE_READ_BYTES)
+    if len(raw)>BACKUP_WRITER_GATE_RECEIPT_MAX_BYTES:return None
+    text=raw.decode('utf-8')
+    document=json.loads(text,object_pairs_hook=_reject_duplicate_keys)
+    if type(document) is not dict:return None
+    return document
+
+
+def backup_writer_gate_metadata(body):
+    """Fixed yes/no writer-gate snapshot; observability only, never authority.
+
+    Reads ONLY the two profile-selected owned receipt paths. captureComplete
+    means both metadata documents were privately read, NOT that every predicate
+    passed. Process liveness is never queried: the core native backup remains
+    the only quiescence proof. Malformed, missing or unavailable metadata always
+    yields fixed False flags; only Exception is caught, never BaseException, and
+    no exception message is ever evaluated or returned. The body is never
+    mutated.
+    """
+    flags={name:False for name in BACKUP_WRITER_GATE_CHECKS}
+    capture_complete=False
+    try:
+        gate=body.get('writerGate') if type(body) is dict else None
+        flags['gateShapeValid']=_writer_gate_shape(gate)
+        # stoppedKind/profileHashValid may be computed independently when the
+        # gate is a dict; only the full _writer_gate_shape controls any read.
+        if type(gate) is dict:
+            flags['stoppedKind']=gate.get('kind')=='stopped'
+            flags['profileHashValid']=(type(gate.get('profileSha256')) is str
+                and bool(re.fullmatch('[a-f0-9]{64}',gate['profileSha256'])))
+        if flags['gateShapeValid']:
+            attempt_path=_writer_gate_canonical_path(gate['attemptPath'])
+            ready_path=_writer_gate_canonical_path(gate['readyPath'])
+            distinct=(attempt_path is not None and ready_path is not None
+                and attempt_path!=ready_path)
+            flags['receiptPathsCanonical']=distinct
+            if distinct:
+                try:attempt_document=_writer_gate_read_receipt(attempt_path)
+                except Exception:attempt_document=None
+                try:ready_document=_writer_gate_read_receipt(ready_path)
+                except Exception:ready_document=None
+                flags['attemptRead']=attempt_document is not None
+                flags['readyRead']=ready_document is not None
+                # Both owned metadata documents must be successfully read: a
+                # malformed or missing document means NOT qualified.
+                flags['privateFilesQualified']=(attempt_document is not None
+                    and ready_document is not None)
+                capture_complete=attempt_document is not None and ready_document is not None
+                if capture_complete:
+                    a=attempt_document;r=ready_document
+                    a_run=a.get('runId');r_run=r.get('runId')
+                    a_pid=a.get('pid');r_pid=r.get('pid')
+                    a_ticks=a.get('creationTicks');r_ticks=r.get('creationTicks')
+                    a_profile=a.get('profileSha256');r_profile=r.get('profileSha256')
+                    flags['attemptSchemaValid']=attempt_document.get('schema')==BACKUP_WRITER_GATE_ATTEMPT_SCHEMA
+                    flags['attemptStarted']=attempt_document.get('state')=='started'
+                    flags['readySchemaValid']=ready_document.get('schema')==BACKUP_WRITER_GATE_READY_SCHEMA
+                    flags['readyStopped']=ready_document.get('state')=='stopped'
+                    same_profile=(type(a_profile) is str and type(r_profile) is str
+                        and a_profile==r_profile)
+                    flags['sameProfileHash']=same_profile
+                    flags['expectedProfileHash']=(same_profile and a_profile==gate['profileSha256'])
+                    # Format validity and cross-document equality are SEPARATE:
+                    # each value must independently be an exact positive int /
+                    # matching regex string; equality is its own distinct flag.
+                    run_id_valid=(type(a_run) is str and type(r_run) is str
+                        and bool(BACKUP_WRITER_GATE_RUN_ID.fullmatch(a_run))
+                        and bool(BACKUP_WRITER_GATE_RUN_ID.fullmatch(r_run)))
+                    flags['runIdValid']=run_id_valid
+                    flags['sameRunId']=(run_id_valid and a_run==r_run)
+                    pid_valid=(_writer_gate_int(a_pid) is not None
+                        and _writer_gate_int(r_pid) is not None)
+                    flags['pidValid']=pid_valid
+                    flags['samePid']=(pid_valid and a_pid==r_pid)
+                    ticks_valid=(_writer_gate_int(a_ticks) is not None
+                        and _writer_gate_int(r_ticks) is not None)
+                    flags['creationTicksValid']=ticks_valid
+                    flags['sameCreationTicks']=(ticks_valid and a_ticks==r_ticks)
+                    binding=body.get('binding')
+                    if type(binding) is dict:
+                        expected_store=binding.get('store_id')
+                        expected_environment=binding.get('environment')
+                        flags['storeMatches']=(type(expected_store) is str and bool(expected_store)
+                            and r.get('storeId')==expected_store)
+                        flags['environmentMatches']=(type(expected_environment) is str
+                            and bool(expected_environment) and r.get('environment')==expected_environment)
+                    scope=r.get('scopeId')
+                    flags['scopeMatches']=(type(scope) is str
+                        and tuple(scope.split('/'))==BACKUP_WRITER_GATE_SCOPE)
+    except Exception:
+        # Any unexpected body/shape fault keeps the fixed all-False snapshot.
+        pass
+    result={'schema':BACKUP_WRITER_GATE_SCHEMA,'privateStdioExcluded':True,
+        'authoritativeQuiescenceProof':False,'captureComplete':capture_complete}
+    for name in BACKUP_WRITER_GATE_CHECKS:result[name]=flags[name]
+    return result
+
+
 def execute_once(argv,*,evidence,label,stdin=None,private_stdout=False,timeout=180,backup_metadata=False):
     """Run one bounded child; a lost transport is never proof a peer retired."""
     from onoes_mind.enrollment_store import qualify_private_storage
@@ -378,9 +535,26 @@ class NativePhases:
         # The existing native CLI intentionally prints prose. Execute its real
         # --run action, then qualify its own protected result rather than
         # interpreting a preview or the words "Backup COMPLETE" as evidence.
-        execute_once([str(python),'-I','-B',str(entry),'--profile',value['profilePath'],
-            '--sha',value['profileSha256'],'--approval',value['approvalPath'],'--run'],
-            evidence=self.evidence,label=label,timeout=600,private_stdout=True,backup_metadata=True)
+        # Observation only, before rollback can rewrite the transient writer
+        # receipts: fixed yes/no snapshots of the writer-gate metadata. These
+        # snapshots are NEVER a quiescence proof and never gate or bypass the
+        # core native writer_gate; captureComplete=False changes nothing here.
+        save(self.evidence/(label+'-WRITER-GATE-BEFORE.json'),backup_writer_gate_metadata(body))
+        try:
+            execute_once([str(python),'-I','-B',str(entry),'--profile',value['profilePath'],
+                '--sha',value['profileSha256'],'--approval',value['approvalPath'],'--run'],
+                evidence=self.evidence,label=label,timeout=600,private_stdout=True,backup_metadata=True)
+        except Exception as error:
+            # Fresh snapshot immediately after the native failure and before any
+            # rollback. Only this OPTIONAL post-failure logging fault is
+            # suppressed; the original exception always re-raises unchanged.
+            # KeyboardInterrupt/SystemExit (BaseException) never reach here.
+            try:
+                save(self.evidence/(label+'-WRITER-GATE-FAILED.json'),backup_writer_gate_metadata(body))
+            except Exception:pass
+            # Bare re-raise: the SAME exception object always propagates; the
+            # optional post-failure logging fault above never masks it.
+            raise
         result_path=qualify_private_storage(Path(body['resultPath']),kind='file')
         result=json.loads(result_path.read_bytes())
         # Path identity only: exact str spellings compared as absolute pathlib Paths, so Windows
