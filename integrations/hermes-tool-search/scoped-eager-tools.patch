@@ -1,0 +1,87 @@
+--- a/tools/tool_search.py
++++ b/tools/tool_search.py
+@@ -52,6 +52,9 @@
+     listing_max_tokens: int = 4000  # budget = min(this, threshold_pct% of context)
+     # None = curated default; an explicit list replaces it wholesale ([] = defer no core tools).
+     defer_tools: Optional[frozenset] = None
++    # Explicit exact names kept visible even when deferral would hide them. Only names whose
++    # schema is ALREADY in the incoming session tool_defs are promoted — never constructed.
++    eager_tools: frozenset = frozenset()
+ 
+     @property
+     def effective_defer_tools(self) -> frozenset:
+@@ -73,6 +76,22 @@
+                 "(e.g. [todo_list, computer_use]; [] keeps every tool eager) - "
+                 "using the curated default set.", defer_raw)
+             defer_raw = None
++        eager_raw = raw.get("eager")
++        if eager_raw is None:
++            eager_raw = ()
++        elif not isinstance(eager_raw, (list, tuple, set)):
++            # Fail closed: a scalar/dict here never promotes a tool (no str() coercion of
++            # dicts/numbers/bools) — an exact-name exemption cannot be guessed from noise.
++            logger.warning("tools.tool_search.eager is %r, expected a YAML list of exact tool "
++                           "names - ignoring (no tool promoted).", eager_raw)
++            eager_raw = ()
++        eager_names = frozenset(n.strip() for n in eager_raw
++                                if isinstance(n, str) and n.strip())
++        eager_clean = frozenset(n for n in eager_names if "*" not in n and "?" not in n)
++        if eager_clean != eager_names:
++            logger.warning("tools.tool_search.eager contains wildcard/glob entries - "
++                           "only exact names are honored; dropping %r.",
++                           sorted(eager_names - eager_clean))
+         return cls(
+             enabled=_tri_state(raw.get("enabled", "auto")),
+             threshold_pct=max(0.0, min(100.0, _safe_float(raw.get("threshold_pct"), 5.0))),
+@@ -82,7 +101,8 @@
+             listing=_tri_state(raw.get("listing", "auto")),
+             listing_max_tokens=_clamped_int(raw.get("listing_max_tokens"), 4000, 200, 60000),
+             defer_tools=(frozenset(str(n).strip() for n in defer_raw if str(n).strip())
+-                         if isinstance(defer_raw, (list, tuple, set)) else None))
++                         if isinstance(defer_raw, (list, tuple, set)) else None),
++            eager_tools=eager_clean)
+ 
+ 
+ _TRI_STATE_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
+@@ -175,20 +195,28 @@
+ 
+ 
+ def classify_tools(tool_defs: list[dict[str, Any]], defer_tools: Optional[frozenset] = None,
++                   eager_tools: Optional[frozenset] = None,
+                    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+     """Split a tool-defs list into (visible, deferrable); bridge tools are dropped (re-added
+-    after classification)."""
++    after classification). An exact name in ``eager_tools`` stays visible instead of deferring —
++    only a schema already present in ``tool_defs`` is promoted; nothing is constructed."""
++    eager = eager_tools or frozenset()
++    in_session = set(_tool_def_names(tool_defs))
+     visible: list[dict[str, Any]] = []
+     deferrable: list[dict[str, Any]] = []
+     for td, name in zip(tool_defs, _tool_def_names(tool_defs)):
+         if name not in BRIDGE_TOOL_NAMES:
+-            (deferrable if is_deferrable_tool_name(name, defer_tools) else visible).append(td)
++            keep_eager = name in eager and name in in_session
++            (deferrable if (is_deferrable_tool_name(name, defer_tools) and not keep_eager)
++             else visible).append(td)
+     return visible, deferrable
+ 
+ 
+ def _deferrable_in(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+     """Deferrable subset of pre-assembly ``tool_defs`` under the read-only user config."""
+-    return classify_tools(tool_defs, load_config_readonly().effective_defer_tools)[1]
++    config = load_config_readonly()
++    return classify_tools(tool_defs, config.effective_defer_tools,
++                          config.eager_tools)[1]
+ 
+ 
+ def estimate_tokens_from_schemas(tool_defs: Iterable[dict[str, Any]]) -> int:
+@@ -348,7 +376,8 @@
+     config = config or load_config()
+     incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
+                 if name not in BRIDGE_TOOL_NAMES]
+-    visible, deferrable = classify_tools(incoming, config.effective_defer_tools)
++    visible, deferrable = classify_tools(incoming, config.effective_defer_tools,
++                                         config.eager_tools)
+     connections_granted = connections_in_scope(incoming)
+     if not deferrable:
+         if should_activate(config, 0, context_length, connections_granted=connections_granted):
