@@ -137,6 +137,40 @@ class OnoesMindProvider(MemoryProvider):
     def recall_status(self):return self._status
 
     def get_tool_schemas(self):
+        properties = {
+            "action":{"type":"string","enum":["recall","remember","correct","forget","pending","reconcile"]},
+            "query":{"type":"string","minLength":1,"maxLength":512},
+            "match_mode":{"type":"string","enum":["all","any"]},
+            "kind":{"type":"string","enum":["memory","profile","all"]},
+            "text":{"type":"string","minLength":1,"maxLength":8192},
+            "event_id":{"type":"string","minLength":1,"maxLength":128},
+            "record_id":{"type":"string","minLength":1,"maxLength":128},
+            "expected_revision_id":{"type":"integer","minimum":1,"maximum":9007199254740991},
+            "limit":{"type":"integer","minimum":1,"maximum":20},
+            "max_bytes":{"type":"integer","minimum":1024,"maximum":16384}}
+        branches = [("recall",[],["query","kind","limit","max_bytes","match_mode"]),
+            ("remember",["event_id","text"],["kind"]),
+            ("correct",["event_id","record_id","expected_revision_id","text"],[]),
+            ("forget",["event_id","record_id","expected_revision_id"],[]),
+            ("pending",[],[]),
+            ("reconcile",["event_id"],[])]
+        one_of = []
+        for action,required,optional in branches:
+            fields = {"action":{"const":action}}
+            for field in [*required,*optional]:
+                if action == "remember" and field == "kind":
+                    narrowed = dict(properties["kind"]); narrowed["enum"] = ["memory","profile"]
+                    fields["kind"] = narrowed
+                else:
+                    fields[field] = properties[field]
+            branch = {"type":"object","additionalProperties":False,"required":["action",*required],"properties":fields}
+            if action == "recall":
+                without_query = {name:schema for name,schema in fields.items() if name != "query"}
+                without_query["match_mode"] = {**properties["match_mode"],"enum":["all"]}
+                branch["oneOf"] = [
+                    {"type":"object","additionalProperties":False,"required":["action","query"],"properties":fields},
+                    {"type":"object","additionalProperties":False,"required":["action"],"properties":without_query}]
+            one_of.append(branch)
         return [{"name":"onoes_memory","description":
             "Read or update your private Onoes-Mind home. action is always required; send ONLY the fields for that "
             "chosen action and omit every unused optional field instead of filling it; unrelated fields are refused. "
@@ -149,17 +183,7 @@ class OnoesMindProvider(MemoryProvider):
             "record and match it exactly. "
             "pending: no extra fields. reconcile: only event_id, the same saved intent, to recover an uncertain write. "
             "Use stable event IDs for writes. Forget suppresses recall; it is not permanent purge.",
-            "parameters":{"type":"object","additionalProperties":False,"required":["action"],"properties":{
-                "action":{"type":"string","enum":["recall","remember","correct","forget","pending","reconcile"]},
-                "query":{"type":"string","minLength":1,"maxLength":512},
-                "match_mode":{"type":"string","enum":["all","any"]},
-                "kind":{"type":"string","enum":["memory","profile","all"]},
-                "text":{"type":"string","minLength":1,"maxLength":8192},
-                "event_id":{"type":"string","minLength":1,"maxLength":128},
-                "record_id":{"type":"string","minLength":1,"maxLength":128},
-                "expected_revision_id":{"type":"integer","minimum":1,"maximum":9007199254740991},
-                "limit":{"type":"integer","minimum":1,"maximum":20},
-                "max_bytes":{"type":"integer","minimum":1024,"maximum":16384}}}}]
+            "parameters":{"type":"object","additionalProperties":False,"required":["action"],"properties":properties,"oneOf":one_of}}]
 
     def _validated(self, args):
         allowed = {"recall":({"query","kind","limit","max_bytes","match_mode"},set()),
