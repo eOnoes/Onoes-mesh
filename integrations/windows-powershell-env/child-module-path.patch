@@ -1,0 +1,5 @@
+--- a/echo_guidance_runner.py
++++ b/echo_guidance_runner.py
+@@ -15 +15 @@
+-env={k:os.environ[k]for k in ['SystemRoot','WINDIR','PATH','TEMP','TMP','COMSPEC','PSModulePath']if k in os.environ}
++env={k:os.environ[k]for k in ['SystemRoot','WINDIR','PATH','TEMP','TMP','COMSPEC']if k in os.environ}
