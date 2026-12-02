@@ -138,9 +138,17 @@ class OnoesMindProvider(MemoryProvider):
 
     def get_tool_schemas(self):
         return [{"name":"onoes_memory","description":
-            "Read or update your private Onoes-Mind home. Use stable event IDs for writes. Correct/forget require "
-            "the record and exact revision from a current read. Pending/reconcile recover an uncertain write using "
-            "the same saved intent. Forget suppresses recall; it is not permanent purge.",
+            "Read or update your private Onoes-Mind home. action is always required; send ONLY the fields for that "
+            "chosen action and omit every unused optional field instead of filling it; unrelated fields are refused. "
+            "remember: needs event_id and text; optional kind; never invent record_id or revision. "
+            "recall: accepts only query/kind/match_mode/limit/max_bytes options. "
+            "correct: needs event_id, record_id, expected_revision_id and NEW replacement text you supply; the text "
+            "need not match the old record. "
+            "forget: needs event_id, record_id, expected_revision_id. "
+            "For both correct and forget, record_id and expected_revision_id must come from a current read of that "
+            "record and match it exactly. "
+            "pending: no extra fields. reconcile: only event_id, the same saved intent, to recover an uncertain write. "
+            "Use stable event IDs for writes. Forget suppresses recall; it is not permanent purge.",
             "parameters":{"type":"object","additionalProperties":False,"required":["action"],"properties":{
                 "action":{"type":"string","enum":["recall","remember","correct","forget","pending","reconcile"]},
                 "query":{"type":"string","minLength":1,"maxLength":512},
