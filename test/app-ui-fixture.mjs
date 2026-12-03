@@ -7,6 +7,7 @@ const relayCoreSource = await readFile(new URL('../public/relay-conversation.mjs
 const sessionEntrySource = await readFile(new URL('../public/session-entry.mjs', import.meta.url), 'utf8');
 const relayChatSource = await readFile(new URL('../public/chat.mjs', import.meta.url), 'utf8');
 const relayProgressSource = await readFile(new URL('../public/relay-task-progress.mjs', import.meta.url), 'utf8');
+const relayLocalWorkerSource = await readFile(new URL('../public/relay-local-worker.mjs', import.meta.url), 'utf8');
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 class Element {
   constructor() { this.children = []; this.attrs = {}; this.events = {}; this.textContent = ''; this.value = ''; this.disabled = false; this.style = {}; this.dataset={};this.scrollHeight=0;this.clientHeight=0;this.scrollTop=0;this.classList={add(){},remove(){},contains(){return false;}}; }
@@ -28,6 +29,7 @@ function mockUI({ stored, responder, locked=false, hash='', DateImpl=Date, Broad
   const requests = []; const events = {}; const intervals = [];
   const context = vm.createContext({createNimsChatReader:()=>({setAvailable(){},clear(){}}),requestAnimationFrame:()=>{},MutationObserver:class{observe(){}},crypto:globalThis.crypto,TextEncoder,Event,document: { getElementById: id => ['chat-grip','chat-seek','chat-jump'].includes(id)?null:ids.get(id), createElement: () => new Element(),createDocumentFragment:()=>new Element(), querySelectorAll: s => s === '[role=tab]' ? tabs : s.startsWith('form ') ? forms : groups.get(s) ?? [] }, navigator: { onLine: true }, window: { location:{hash}, addEventListener: (e, f) => { events[e] = f; }, dispatchEvent: e => { events[e.type]?.(e); return true; } }, sessionStorage: { getItem: k => storage.get(k)??null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) }, AbortController, crypto, BroadcastChannel:BroadcastChannelImpl, setTimeout, clearTimeout, setInterval: f => { intervals.push(f); }, Date:DateImpl, fetch: async (route, options) => { requests.push({ route, options }); return responder ? responder(route, options) : response(200, {}); } });
   const modules=[sessionEntrySource,agentSource,mindSource,relayCoreSource,relayProgressSource,relayChatSource,source].map(s=>s.replace(/^import .*;\r?$/gm,'').replace(/^export /gm,''));
+  vm.runInContext('(function(){' + relayLocalWorkerSource.replace(/^import .*;\r?$/gm,'').replace(/^export /gm,'') + ';globalThis.createRelayLocalWorker=createRelayLocalWorker;})();', context);
   vm.runInContext(modules.join('\n'), context);
   return { ids, forms, tabs, storage, requests, events, intervals, context };
 }
