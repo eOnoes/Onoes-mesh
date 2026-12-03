@@ -48,6 +48,10 @@ Only if the connection is available:
 
 The native Nims connection is installed in the live Relay app (port 8453). Browser checks at 390 and 1440 widths passed history, Refresh, Cancel-draft and Lock privacy; no new native message test was run. Eddie confirmed project chats work on his phone, and on his actual phone he confirmed switching agents keeps your typing: he typed in Echo without sending, switched to Nims and picked an existing conversation and typed there, then returned to Echo and his unsent text was still there. Typing, agent switching and Echo draft preservation are accepted — no further phone keyboard check is needed. Messages stay in the existing Codex project — it does not clone the project, switch to Echo, or auto-send on opening. Native permissions and approval prompts still belong to Codex desktop. If Nims isn't reachable, leave the draft as-is and use Echo or the current Codex directly — don't change destination silently.
 
+## Local coder report
+
+This view is live. Open the existing Relay link https://emitchell.tail8c4a75.ts.net:8453/#relay, choose **Echo** or **Nims**, open the top-left chat menu, and tap **Local coder**. It shows one selected saved local task — its recorded status and reported changed files — plus unverified worker activity. **Refresh report** re-reads that same selected task; it does not follow new jobs automatically. **Back to chat** closes the report; drafts remain, and clear/lock erases the view. It only reads: it cannot start, retry, assign or apply work, and a reported status is not independent test acceptance or proof anything is currently running. No new phone or laptop tests and no new messages are requested.
+
 ## Mind Memory
 
 1. Open Mind; canonical memory search comes first. **Saved task context (optional)** stays collapsed unless needed.

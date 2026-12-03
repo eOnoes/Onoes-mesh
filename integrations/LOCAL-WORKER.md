@@ -154,3 +154,15 @@ history and diff were independently reviewed before being copied into this
 isolated source branch. One earlier helper implementation hit its 12-tool cap
 on the 13th observed call; that stopped attempt and original artifacts remain
 in the evaluation record. No cap was raised or attempt resumed.
+
+## Relay saved-report view (live)
+
+The Relay left-menu **Local coder** view for Echo/Nims is live under an
+owner-inherited fixed read-only binding. Opening it or pressing **Refresh
+report** invokes the existing fixed `status` command only once per action: no
+polling, retry, apply or dispatch. All code and data file pins are verified
+before each read; missing metadata leaves the rest of the Mesh healthy. The
+view shows one selected saved task (it does not follow new jobs
+automatically), worker liveness is always `UNKNOWN`, and reported file checks
+are not functional acceptance. The existing worker controller, limits and
+permissions are unchanged.
