@@ -74,6 +74,8 @@ class FakeService:
         self.launches = 0
         self.states_read = 0
         self.launch_error = None
+        self.state_calls = 0
+        self.ready_path_present = True
 
     def checked_profile(self, *args):
         self.checked += 1
@@ -88,9 +90,17 @@ class FakeService:
         else:
             pid, stamp = 101, "s1"  # reader: fixed distinct identity
         child = FakeChild(pid, "h-%d" % pid)
+        # Mark this role's ready path present right after the fake launch so
+        # the module's lexists probe reports native (post-launch) states.
         return child, stamp
 
+    def ready_path(self):
+        if self.profile["attemptPath"] == _PATHS[4]:
+            return self.profile["readyPath"]
+        return self.role["readyPath"]
+
     def service_state(self, *args):
+        self.state_calls += 1
         item = self.states[min(self.states_read, len(self.states) - 1)]
         self.states_read += 1
         if isinstance(item, Exception):
@@ -122,7 +132,18 @@ class BootstrapPairTest(unittest.TestCase):
         mb.time.monotonic = self.clock.monotonic
         mb.time.sleep = self.clock.sleep
         self.leftover = set()
-        mb.os.path.lexists = lambda path: path in self.leftover
+        self.presence = set()
+        self.lexists_calls = []
+
+        def fake_lexists(path):
+            # Pre-launch: leftover-only (empty set) so the seven-target
+            # preflight stays real. Post-launch: a role's ready path counts
+            # as present (the fake marks it present after fake launch), while
+            # the leftover set still drives leftover-target tests.
+            self.lexists_calls.append(path)
+            return path in self.leftover or path in self.presence
+
+        mb.os.path.lexists = fake_lexists
         # Default pair so tests may call self.call() directly; an explicit
         # build() in other tests replaces this pair.
         self.build()
@@ -158,11 +179,15 @@ class BootstrapPairTest(unittest.TestCase):
         def reg_r(*a):
             c, s = orig_r(*a)
             roles.register(c, s)
+            if reader.ready_path_present:
+                self.presence.add(reader.ready_path())
             return c, s
 
         def reg_w(*a):
             c, s = orig_w(*a)
             roles.register(c, s)
+            if writer.ready_path_present:
+                self.presence.add(writer.ready_path())
             return c, s
 
         reader.launch_service = reg_r
@@ -320,6 +345,199 @@ class BootstrapPairTest(unittest.TestCase):
         with self.assertRaises(BootstrapHold):
             self.call()
         self.assertEqual(len(self.handles), 2)
+
+    def test_absent_ready_file_waits_same_child(self):
+        self.build(reader_states=[
+            {"pid": 101, "creationTicks": "s1", "processLive": True, "ready": False},
+            ready_state(1, 101, "s1"),
+            ready_state(1, 101, "s1"),  # final reread
+        ])
+        # The real Windows failure: while the ready file is absent, native
+        # service_state raises a generic privacy refusal (NOT
+        # FileNotFoundError), which the old observer could not tolerate.
+        # The module must probe os.path.lexists BEFORE invoking service_state.
+        class EnrollmentStorageError(Exception):
+            pass
+
+        scripted = self.reader.service_state
+
+        def privacy_native(*a):
+            # Fake native: privacy refusal while the ready file is absent.
+            if self.reader.ready_path() not in self.presence:
+                raise EnrollmentStorageError("privacy refusal, not FileNotFoundError")
+            return scripted(*a)
+
+        self.reader.service_state = privacy_native
+        self.reader.ready_path_present = False
+        # The ready file appears only after a few polls of the SAME child.
+        appear_after = [3]
+        orig_lexists = mb.os.path.lexists
+
+        def counting_lexists(path):
+            present = orig_lexists(path)
+            if path == self.reader.ready_path() and not present:
+                if appear_after[0] <= 0:
+                    self.presence.add(path)
+                    present = True
+                else:
+                    appear_after[0] -= 1
+            return present
+
+        mb.os.path.lexists = counting_lexists
+        try:
+            result = self.call()
+        finally:
+            mb.os.path.lexists = orig_lexists
+        self.assertEqual(result, {"state": "ready", "processChanges": 2})
+        self.assertEqual(self.reader.launches, 1)
+        self.assertEqual(self.writer.launches, 1)
+        self.assertEqual(len(self.handles), 2)
+        # service_state was never invoked while the path was absent: the
+        # scripted states were consumed only after the file appeared, so the
+        # first scripted state is still the first one consumed.
+        self.assertEqual(self.reader.states_read, 3)
+
+    def test_absent_ready_file_native_never_called_while_absent(self):
+        self.build()
+        self.reader.ready_path_present = False
+        self.presence.discard(self.reader.ready_path())
+        with self.assertRaises(BootstrapHold):
+            self.call(timeout=5)
+        # While absent, the module's probe short-circuits; the fake native is
+        # never invoked at all for the absent reader (would raise privacy).
+        self.assertEqual(self.reader.state_calls, 0)
+        self.assertEqual(self.reader.launches, 1)
+        self.assertEqual(self.writer.launches, 0)
+
+    def test_permanently_absent_ready_file_times_out_retains_handles(self):
+        self.build()
+        self.reader.ready_path_present = False
+        self.presence.discard(self.reader.ready_path())
+        with self.assertRaises(BootstrapHold):
+            self.call(timeout=5)
+        self.assertEqual(self.reader.launches, 1)
+        self.assertEqual(self.writer.launches, 0)
+        self.assertEqual(len(self.handles), 1)
+        self.assertIs(self.handles[0][0], self.handles[0][0])
+        self.assertEqual(self.handles[0][1], "s1")
+
+    def test_writer_absent_ready_file_waits_same_child(self):
+        self.build()
+        class EnrollmentStorageError(Exception):
+            pass
+
+        scripted = self.writer.service_state
+
+        def privacy_native(*a):
+            # Fake native: privacy refusal while the writer ready file is
+            # absent (the exact observed Windows failure).
+            if self.writer.ready_path() not in self.presence:
+                raise EnrollmentStorageError("privacy refusal, not FileNotFoundError")
+            return scripted(*a)
+
+        self.writer.service_state = privacy_native
+        self.writer.ready_path_present = False
+        appear_after = [3]
+        orig_lexists = mb.os.path.lexists
+
+        def counting_lexists(path):
+            present = orig_lexists(path)
+            if path == self.writer.ready_path() and not present:
+                if appear_after[0] <= 0:
+                    self.presence.add(path)
+                    present = True
+                else:
+                    appear_after[0] -= 1
+            return present
+
+        mb.os.path.lexists = counting_lexists
+        try:
+            result = self.call()
+        finally:
+            mb.os.path.lexists = orig_lexists
+        self.assertEqual(result, {"state": "ready", "processChanges": 2})
+        self.assertEqual(self.reader.launches, 1)
+        self.assertEqual(self.writer.launches, 1)
+        self.assertEqual(len(self.handles), 2)
+        # First scripted writer state consumed only after appearance.
+        self.assertEqual(self.writer.states_read, 2)
+
+    def test_present_ready_file_custom_valueerror_propagates_not_retried(self):
+        self.build(reader_states=[ValueError("custom native failure"),
+                                  ready_state(1, 101, "s1")])
+        with self.assertRaises(ValueError):
+            self.call()
+        self.assertEqual(self.reader.launches, 1)
+        self.assertEqual(self.reader.states_read, 1)  # no retry
+        self.assertEqual(self.writer.launches, 0)
+        self.assertEqual(len(self.handles), 1)
+
+    def test_present_ready_file_privacy_refusal_propagates_not_retried(self):
+        class EnrollmentStorageError(Exception):
+            pass
+
+        err = EnrollmentStorageError("privacy refusal")
+        self.build(writer_states=[err, ready_state(2, 102, "s2")])
+        with self.assertRaises(EnrollmentStorageError) as cm:
+            self.call()
+        self.assertIs(cm.exception, err)
+        self.assertEqual(self.writer.launches, 1)
+        self.assertEqual(self.writer.states_read, 1)  # no retry
+        self.assertEqual(len(self.handles), 2)  # both children retained
+
+    def test_reader_file_absent_at_final_check_refuses(self):
+        self.build()
+        orig_lexists = mb.os.path.lexists
+
+        def vanishing_lexists(path):
+            # After the writer is fully ready, the reader's ready file
+            # vanishes: the final recheck must hold, never report success.
+            if (path == self.reader.ready_path()
+                    and self.writer.states_read >= 2):
+                return False
+            return orig_lexists(path)
+
+        mb.os.path.lexists = vanishing_lexists
+        try:
+            with self.assertRaises(BootstrapHold):
+                self.call()
+        finally:
+            mb.os.path.lexists = orig_lexists
+        self.assertEqual(self.reader.launches, 1)
+        self.assertEqual(self.writer.launches, 1)
+        self.assertEqual(len(self.handles), 2)
+
+    def test_absent_at_final_check_never_calls_native_reader(self):
+        self.build()
+        orig_lexists = mb.os.path.lexists
+
+        def vanishing_lexists(path):
+            if (path == self.reader.ready_path()
+                    and self.writer.states_read >= 2):
+                return False
+            return orig_lexists(path)
+
+        scripted = self.reader.service_state
+        native_calls = []
+
+        def tracked_native(*a):
+            native_calls.append(self.reader.ready_path() in self.presence)
+            return scripted(*a)
+
+        self.reader.service_state = tracked_native
+        mb.os.path.lexists = vanishing_lexists
+        try:
+            with self.assertRaises(BootstrapHold):
+                self.call()
+        finally:
+            mb.os.path.lexists = orig_lexists
+        # Reader native ran exactly twice (both while present); the final
+        # absence was detected by the probe, not by a native privacy refusal.
+        self.assertEqual(self.reader.launches, 1)
+        self.assertEqual(self.writer.launches, 1)
+        self.assertEqual(len(self.handles), 2)
+        self.assertEqual(self.reader.state_calls, 2)
+        self.assertEqual(native_calls, [True, True])  # native only when present
 
 
     def test_ready_after_deadline_does_not_launch_writer(self):

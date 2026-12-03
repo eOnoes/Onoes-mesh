@@ -30,13 +30,23 @@ def _check_timeout(timeout):
         raise BootstrapHold("timeout must be a finite number in (0, 90]")
 
 
-def _observe(service_state, deadline):
+def _observe(service_state, deadline, ready_path=None):
     """One observation of the SAME known child.
 
-    Missing/partial ready JSON during warming returns the _TRANSIENT sentinel
-    so the poll loop keeps waiting on the SAME birth-checked live child until
-    the deadline. Any other native error propagates unchanged.
+    When ready_path is given, an explicit os.path.lexists probe runs BEFORE
+    invoking native service_state: only lexists()==False means transient
+    absence during warming, so service_state (which would raise a generic
+    privacy refusal, not FileNotFoundError, while the ready file is absent)
+    is not invoked at all. If the path is present (including a symlink),
+    native service_state is called normally and privacy/binding/permission
+    errors propagate unchanged — never retried or suppressed. A path that
+    vanishes after the probe lets the native error propagate too.
+    Missing/partial ready JSON during warming still returns the _TRANSIENT
+    sentinel so the poll loop keeps waiting on the SAME birth-checked live
+    child until the deadline.
     """
+    if ready_path is not None and not os.path.lexists(ready_path):
+        return _TRANSIENT
     try:
         return service_state()
     except FileNotFoundError:
@@ -45,7 +55,8 @@ def _observe(service_state, deadline):
         return _TRANSIENT
 
 
-def _wait_ready(window, child, stamp, roles, service_state, deadline, hold_message):
+def _wait_ready(window, child, stamp, roles, service_state, deadline,
+                hold_message, ready_path=None):
     """Poll the SAME known live child until ready; never relaunch or replace."""
     while True:
         window.assert_held()
@@ -55,7 +66,7 @@ def _wait_ready(window, child, stamp, roles, service_state, deadline, hold_messa
             raise BootstrapHold(hold_message)
         if time.monotonic() >= deadline:
             raise BootstrapHold(hold_message)
-        state = _observe(service_state, deadline)
+        state = _observe(service_state, deadline, ready_path)
         if time.monotonic() >= deadline:
             raise BootstrapHold(hold_message)
         if state is _TRANSIENT:
@@ -107,7 +118,7 @@ def bootstrap_pair(window, *, roles, reader, writer, reader_args, writer_args,
     handles.append((child, stamp))
     _wait_ready(window, child, stamp, roles,
                 lambda: reader.service_state(*reader_args), deadline,
-                "Fresh memory bootstrap held")
+                "Fresh memory bootstrap held", reader_role["readyPath"])
 
     if time.monotonic() >= deadline:
         raise BootstrapHold("Fresh memory bootstrap held")
@@ -115,12 +126,13 @@ def bootstrap_pair(window, *, roles, reader, writer, reader_args, writer_args,
     handles.append((wchild, wstamp))
     _wait_ready(window, wchild, wstamp, roles,
                 lambda: writer.service_state(*writer_args), deadline,
-                "Fresh memory bootstrap held")
+                "Fresh memory bootstrap held", writer_profile["readyPath"])
 
     window.assert_held()
     if time.monotonic() >= deadline:
         raise BootstrapHold("Fresh memory bootstrap held")
-    reread = _observe(lambda: reader.service_state(*reader_args), deadline)
+    reread = _observe(lambda: reader.service_state(*reader_args), deadline,
+                      reader_role["readyPath"])
     if time.monotonic() >= deadline:
         raise BootstrapHold("Fresh memory bootstrap held")
     if (reread is _TRANSIENT or not isinstance(reread, dict)
