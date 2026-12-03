@@ -22,10 +22,11 @@ function fixture(request=async()=>({task:structuredClone(task)})) {
   const root=new Element(),opened=[],calls=[];
   const mind=createMindWorkspace({root,doc:{createElement:tag=>Object.assign(new Element(),{tag})},request:async(...args)=>{calls.push(args);return request(...args);},openTask:id=>opened.push(id)});
   mind.setTasks([task,{id:'two',title:'Other task'}]);mind.setAvailable(true);
-  const [memorySection,saved]=root.children;
+  const saved=root.children.find(n=>n.tag==='details'&&n.children[0]?.tag==='summary'&&n.children[0].textContent==='Saved task context (optional)');
+  const memorySection=root.children.find(n=>n.tag==='section'&&n.children[0]?.tag==='h2'&&n.children[0].textContent==='Onoes-Mind memory');
   const [,,select,read,forget,state,content]=saved.children;
   const choose=(id='one')=>{select.value=id;select.events.change();};
-  return {root,mind,select,read,forget,state,content,choose,calls,opened};
+  return {root,mind,memorySection,select,read,forget,state,content,choose,calls,opened};
 }
 test('Mind retrieves only an explicitly selected task with saved provenance and no transcript or mutation',async()=>{
   const f=fixture();assert.equal(f.calls.length,0);assert.equal(f.read.disabled,true);
@@ -61,11 +62,12 @@ test('Mind clears an old snapshot on selection/list refresh and leaves independe
 
 test('memory search is primary and optional task lookup stays closed without reads',async()=>{
   const f=fixture();
-  const [memorySection,saved]=f.root.children;
-  assert.equal(memorySection.tag,'section');
+  const memorySection=f.root.children.find(n=>n.tag==='section'&&n.children[0]?.tag==='h2'&&n.children[0].textContent==='Onoes-Mind memory');
+  assert.equal(memorySection,f.root.children[0]); // memory section remains the FIRST root child
+  assert.notEqual(f.root.children.findIndex(n=>n.tag==='details'&&n.children[0]?.tag==='summary'&&n.children[0].textContent==='Saved task context (optional)'),0);
+  const saved=f.root.children.find(n=>n.tag==='details'&&n.children[0]?.tag==='summary'&&n.children[0].textContent==='Saved task context (optional)');
   assert.equal(memorySection.children[0].tag,'h2');
   assert.equal(memorySection.children[0].textContent,'Onoes-Mind memory');
-  assert.notEqual(saved,memorySection);
   assert.equal(saved.tag,'details');
   assert.equal(saved.children[0].tag,'summary');
   assert.equal(saved.children[0].textContent,'Saved task context (optional)');
@@ -149,7 +151,8 @@ test('recall navigation requires a matching source and a card on the current boa
   {...row,provenance:[ref,{...ref,ref:`card:${other}@1/2/3`}]}, {...row,source_class:'operator'}, {...row,provenance:[{...ref,ref:ref.ref+'/extra'}]}];
  const f = fixture(async route => route.endsWith('/status') ? {configured:true,source:'canonical_ledger'}
   : {schema:'onoes-mind-recall/v1',source:'canonical_ledger',records});
-  const [,check,,query,read,, ,results] = f.root.children[0].children;
+  const memorySection = f.root.children.find(n => n.tag === 'section' && n.children[0]?.tag === 'h2' && n.children[0].textContent === 'Onoes-Mind memory');
+  const [,check,,query,read,, ,results] = memorySection.children;
  await check.events.click(); query.value='tray'; query.events.input(); await read.events.click();
  const links = results.children.flatMap(article => article.children).filter(n => n.textContent === 'Open current Workroom card');
  assert.equal(links.length,1);

@@ -196,6 +196,61 @@ function renderRecallRecord(record, node, sourceLinks) {
  return card;
 }
 
+// Read-only paged browsing of deliberately shared handoffs. No writes, no automatic requests.
+export function createMindHandoffCatalogView({root,request,doc=globalThis.document}){
+ const node=(tag,text='')=>{const n=doc.createElement(tag);n.textContent=text;if(tag==='p')n.style.overflowWrap='anywhere';return n;};
+ const section=node('section');section.className='box section-gap';
+ const heading=node('h2','Project handoffs');heading.style.overflowWrap='anywhere';
+ const help=node('p','Browse shared project handoffs. Use Search Onoes-Mind above to search their contents.');
+ help.style.whiteSpace='pre-wrap';help.style.overflowWrap='anywhere';
+ const browse=node('button','Browse handoffs');browse.type='button';
+ const next=node('button','Next page');next.type='button';next.hidden=true;
+ const clear=node('button','Clear handoffs');clear.type='button';
+ const state=node('p','Handoff catalog not read yet. Choose Browse handoffs to read the first page.');state.setAttribute('role','status');
+ const results=node('div');
+ let available=false,configured=false,busy=false,epoch=0,cursor=null;
+ section.append(heading,help,browse,next,clear,state,results);root.append(section);
+ const controls=()=>{const ready=available&&configured&&!busy;browse.disabled=!ready;next.disabled=!ready||!cursor;clear.disabled=(!available&&!busy)||(!results.children.length&&!cursor&&!busy);};
+ function reset(message){epoch++;busy=false;cursor=null;results.replaceChildren();next.hidden=true;state.textContent=message;controls();}
+ async function page(after){
+  if(!available||!configured||busy)return;
+  epoch++;const turn=epoch;busy=true;cursor=null;results.replaceChildren();next.hidden=true;
+  state.textContent='Reading shared handoffs…';controls();
+  try{
+   const response=await request('/api/mind/handoffs',{method:'POST',body:JSON.stringify({limit:8,after:after??null})});
+   if(turn!==epoch||!available)return;
+   const records=response?.records;
+   if(response?.schema!=='onoes-mind-handoff-catalog/v1'||response.source!=='canonical_ledger'||!Array.isArray(records)||records.length>8)throw Error('Invalid handoff catalog response');
+   if(!Object.hasOwn(response,'next_cursor'))throw Error('Invalid handoff catalog response');
+   const nextCursor=response.next_cursor;
+   if(nextCursor!==null&&(typeof nextCursor!=='string'||!records.length||records[records.length-1]?.record_id!==nextCursor))throw Error('Invalid handoff catalog response');
+   for(const record of records){
+    const handoff=agentHandoff(record);
+    const box=node('details');
+    const handoffLabel=(typeof handoff?.objective==='string'&&handoff.objective.trim())?handoff.objective.trim():handoff?.handoff_id;
+    const boundLabel=handoffLabel&&handoffLabel.length>96?`${handoffLabel.slice(0,96)}…`:handoffLabel;
+    box.append(node('summary',handoff?`${boundLabel} · ${record.project_id} · recorded author ${handoff.author} · document revision ${handoff.revision}`:`${record.project_id} · shared handoff · record ${record.record_id}`));
+    box.append(renderRecallRecord(record,node,new Map()));
+    results.append(box);
+   }
+   if(!records.length){results.append(node('p','No shared handoffs on this page.'));}
+   else{const note=node('p','Read-only snapshot. Browse again for updates.');note.style.whiteSpace='pre-wrap';results.append(note);}
+   cursor=records.length?nextCursor:null;next.hidden=!cursor;
+   state.textContent=cursor?'Handoff page retrieved. Choose Next page for more, or Browse handoffs to read again for updates.':'Handoff page retrieved. Choose Browse handoffs to read again for updates.';
+  }catch{if(turn===epoch)reset('Handoff browse unavailable or invalid. Previous page cleared.');}
+  finally{if(turn===epoch){busy=false;controls();}}
+ }
+ browse.addEventListener('click',()=>page(null));
+ next.addEventListener('click',()=>{if(cursor)return page(cursor);});
+ clear.addEventListener('click',()=>{reset('Handoff view cleared. Source records were not changed.');});
+ controls();
+ return {
+  setAvailable(value){available=Boolean(value);if(!available){configured=false;reset('Private handoff view cleared. Reconnect and check the reader again.');}else controls();},
+  setConnection(connection){configured=Boolean(connection?.configured&&(connection.source==='canonical_ledger'||connection.source==='disposable_fixture'));reset(configured?'Choose Browse handoffs to read a fresh page.':'Check the memory connection to browse shared handoffs.');},
+  clear(){reset('Handoff view cleared. Source records were not changed.');}
+ };
+}
+
 export function createMindRecallView({root,request,doc=globalThis.document}){
  const node=(tag,text='')=>{const n=doc.createElement(tag);n.textContent=text;if(tag==='p')n.style.overflowWrap='anywhere';return n;};
  const section=node('section');section.className='box section-gap';
@@ -216,14 +271,15 @@ export function createMindRecallView({root,request,doc=globalThis.document}){
   }
  }
  section.append(node('h2','Onoes-Mind memory'),check,label,query,read,clear,state,results);root.append(section);
+ const catalog=createMindHandoffCatalogView({root,request,doc});
  const controls=()=>{check.disabled=!available||busy;query.disabled=!available||!configured||busy;read.disabled=query.disabled||!query.value.trim();clear.disabled=!available;};
  function reset(message){epoch++;busy=false;sourceLinks.clear();results.replaceChildren();state.textContent=message;controls();}
  query.addEventListener('input',()=>reset('Query changed. Choose Read matching memories to retrieve a fresh snapshot.'));
- clear.addEventListener('click',()=>{query.value='';reset('Memory view cleared. Source records were not changed.');});
+ clear.addEventListener('click',()=>{query.value='';catalog.clear();reset('Memory view cleared. Source records were not changed.');});
  check.addEventListener('click',async()=>{
-  if(!available||busy)return;reset('Checking the configured reader…');busy=true;controls();const turn=epoch;
-  try{const status=await request('/api/mind/status');if(turn!==epoch||!available)return;const connection=recallConnection(status);configured=connection.configured;readerSource=connection.source;state.textContent=connection.message;}
-  catch{if(turn===epoch){configured=false;state.textContent='Memory connection unavailable. No records were read.';}}
+  if(!available||busy)return;catalog.setConnection({configured:false,source:'not_configured'});reset('Checking the configured reader…');busy=true;controls();const turn=epoch;
+  try{const status=await request('/api/mind/status');if(turn!==epoch||!available)return;const connection=recallConnection(status);configured=connection.configured;readerSource=connection.source;state.textContent=connection.message;catalog.setConnection(connection);}
+  catch{if(turn===epoch){configured=false;catalog.setConnection({configured:false,source:'not_configured'});state.textContent='Memory connection unavailable. No records were read.';}}
   finally{if(turn===epoch){busy=false;controls();}}
  });
  async function readMatching(){
@@ -248,7 +304,7 @@ export function createMindRecallView({root,request,doc=globalThis.document}){
  controls();return {
   setTasks(tasks){taskIds = new Set((tasks || []).map(task => task.id));syncSourceLinks();},
   setAvailable(value){
-   available=Boolean(value);
+   catalog.setAvailable(value);available=Boolean(value);
    if(!available){
     taskIds.clear(); configured=false; readerSource='not_configured'; query.value='';
     reset('Private memory view cleared. Reconnect and check the reader again.');
