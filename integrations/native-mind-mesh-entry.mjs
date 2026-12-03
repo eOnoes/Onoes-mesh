@@ -7,6 +7,7 @@ import {configureMindRecall} from '../lib/mind-recall.mjs';
 import {startApp} from '../server.mjs';
 import {validateRookEnrollment} from '../lib/workroom-rook.mjs';
 import {validateNativeProjectSync,validateNativeProjectCapture} from './project-sync-native-candidate.mjs';
+import {createPinnedLocalWorkerStatus} from './local-worker-status-native.mjs';
 
 export const frameSchema='onoes-mesh-native-recall-input/v1';
 export const captureFrameSchema='onoes-mesh-native-capture-input/v1';
@@ -30,7 +31,7 @@ function readNativeInput(input,{timeoutMs=10000,allowProjectSync=false}={}){
       const copy=Buffer.from(chunk);size+=copy.length;
       if(size>16384){copy.fill(0);finish(true);return;}chunks.push(copy);
     };
-    const end=()=>{
+    const end=async()=>{
       let bytes;
       try{
         bytes=Buffer.concat(chunks);const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
@@ -42,6 +43,14 @@ function readNativeInput(input,{timeoutMs=10000,allowProjectSync=false}={}){
         if(allowProjectSync && value && Object.hasOwn(value,'codexDesktopOptions')){
           approved.codexDesktopOptions=validateCodexDesktopOptions(value.codexDesktopOptions);
           delete value.codexDesktopOptions;
+        }
+        if(allowProjectSync && value && Object.hasOwn(value,'localWorkerStatusBinding')){
+          // Optional owner-only status binding: consume it before the exact shape
+          // checks so the frame stays exact, and keep only the approved callback.
+          // The execute seam is fixed: no executable selection from the request.
+          const observe=await createPinnedLocalWorkerStatus(value.localWorkerStatusBinding,{});
+          delete value.localWorkerStatusBinding;
+          approved.localWorkerObservationOptions={observe};
         }
         const legacy=exact(value,['schema','mindRecallOptions'])&&value.schema===frameSchema;
         const combined=allowProjectSync&&exact(value,['schema','mindRecallOptions','projectSyncOptions'])&&value.schema===meshFrameSchema;
@@ -70,7 +79,7 @@ export function readNativeMeshInput(input,options){
 }
 
 export async function startNativeMesh({input=process.stdin,appOptions={},inputTimeoutMs}={}){
-  if(['mindRecallOptions','mindRecallTestOptions','projectSyncOptions','projectSyncTestOptions','projectCaptureOptions','rookEnrollment','rookRuntimeTestOptions','codexDesktopOptions'].some(key=>Object.hasOwn(appOptions,key)))throw refusal();
+  if(['mindRecallOptions','mindRecallTestOptions','projectSyncOptions','projectSyncTestOptions','projectCaptureOptions','rookEnrollment','rookRuntimeTestOptions','codexDesktopOptions','localWorkerObservationOptions'].some(key=>Object.hasOwn(appOptions,key)))throw refusal();
   const approved=await readNativeMeshInput(input,{timeoutMs:inputTimeoutMs});
   // Existing startApp owns all Mesh components. The reader is an independent
   // dependency: its failure, exit or pipe closure must not close this app.
