@@ -124,7 +124,7 @@ function agentHandoff(record) {
  for (const [key, max] of [['objective',4096], ['recipient',96]]) {
   if (handoff[key] !== undefined && (typeof handoff[key] !== 'string' || handoff[key].length > max)) return null;
  }
- for (const key of ['completed', 'remaining']) {
+  for (const key of ['completed', 'remaining', 'decisions', 'lessons']) {
   if (handoff[key] === undefined) continue;
   if (!Array.isArray(handoff[key]) || handoff[key].length > 32) return null;
   for (const item of handoff[key]) if (typeof item !== 'string' || item.length > 4096) return null;
@@ -170,6 +170,14 @@ function renderRecallRecord(record, node, sourceLinks) {
   const action = node('p', handoff.next_action);
   action.style.whiteSpace = 'pre-wrap';
   card.append(node('strong', 'Next action'), action);
+  for (const [key, sectionLabel] of [['decisions','Decisions (reported)'], ['lessons','Lessons learned (reported)']]) {
+   if (!Array.isArray(handoff[key])) continue;
+   const box = node('details');
+   box.append(node('summary', sectionLabel));
+   if (!handoff[key].length) box.append(node('p','None recorded.'));
+   for (const item of handoff[key]) { const body = node('p', item); body.style.whiteSpace = 'pre-wrap'; box.append(body); }
+   card.append(box);
+  }
   for (const [key, listLabel] of [['completed','Completed (reported)'], ['remaining','Remaining work']]) {
    if (!Array.isArray(handoff[key])) continue;
    card.append(node('strong', listLabel));
