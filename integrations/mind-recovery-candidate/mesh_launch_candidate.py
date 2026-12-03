@@ -20,6 +20,11 @@ SETTINGS={'MESH_PREVIEW_PORT','MESH_DATA_DIR','MESH_RELAY','MESH_RELAY_MODE','ME
           'MESH_MODEL_OBSERVATION','MESH_SIMPLE_FLOW','MESH_NEMOTRON_CONTROL',
           'MESH_TAILSCALE_LOGIN','MESH_TAILSCALE_HOST','MESH_GATE_KEY_FILE'}
 NATIVE_WORKER_SETTINGS={'MESH_NATIVE_WORKER_RECORD','MESH_NATIVE_WORKER_RECORD_SHA256'}
+WORKER_STATUS_ADAPTER='integrations/local-worker-status-native.mjs'
+LOCAL_WORKER_ENTRY='integrations/local_worker_candidate.py'
+LOCAL_WORKER_STATUS_SCHEMA='onoes-local-worker-status-binding/v1'
+LOCAL_WORKER_STATUS_KEYS={'schema','pythonPath','pythonSha256','entryPath','entrySha256',
+                          'taskPath','taskSha256','runtimePath','runtimeSha256'}
 
 
 class LaunchError(RuntimeError):pass
@@ -53,11 +58,11 @@ def check_settings(settings, *, allow_native_worker=False):
             and re.fullmatch('[0-9a-f]{64}',settings['MESH_NATIVE_WORKER_RECORD_SHA256']))
 
 
-def source_paths(*, project=False, settings=None):
+def source_paths(*, project=False, settings=None, worker_status=False):
     paths={Path(__file__).resolve(),ROOT/'package.json',ROOT/'server.mjs',ROOT/'serve.mjs',
            ROOT/'integrations/native-mind-mesh-entry.mjs',
            ROOT/'integrations/mind-recovery-candidate/recall_process_candidate.py',
-           ROOT/'integrations/restart-workroom-preview.ps1'}
+           ROOT/'integrations/restart-workroom-preview.ps1',ROOT/WORKER_STATUS_ADAPTER}
     paths.update(ROOT/'integrations'/name for name in (
         'project-sync-native-candidate.mjs','project-sync-http-client-candidate.mjs',
         'project-sync-outbox-candidate.mjs','project-sync-runner-candidate.mjs',
@@ -70,6 +75,7 @@ def source_paths(*, project=False, settings=None):
         paths.update((ROOT/'config/nodes.json',ROOT/'integrations/tripp-hardware.ps1'))
     if settings and NATIVE_WORKER_SETTINGS <= set(settings):
         paths.add(ROOT/'integrations/native_gateway_transport.py')
+    if worker_status:paths.add(ROOT/LOCAL_WORKER_ENTRY)
     return paths
 
 
@@ -103,6 +109,43 @@ def codex_frame_fields(profile):
     return {'codexDesktopOptions':json.loads(json.dumps(value))}
 
 
+def local_worker_frame_fields(profile):
+    """Optional pinned read-only local-worker status binding in the native frame.
+
+    Read-only: validate the exact binding, verify the four pinned hashes on
+    every call and return a plain copy. No writes, processes or raw paths.
+    """
+    if 'localWorkerStatusBinding' not in profile:return {}
+    try:
+        value=profile['localWorkerStatusBinding']
+        require(type(value) is dict and set(value)==LOCAL_WORKER_STATUS_KEYS)
+        require(all(type(value[k]) is str for k in LOCAL_WORKER_STATUS_KEYS))
+        require(value['schema']==LOCAL_WORKER_STATUS_SCHEMA)
+        for suffix in ('python','entry','task','runtime'):
+            require(re.fullmatch('[0-9a-f]{64}',value[suffix+'Sha256']))
+            raw=value[suffix+'Path']
+            require(type(raw) is str and raw
+                and not re.search(r'[\x00-\x1f\x7f]',raw))
+            # The qualified Node adapter rejects raw '.'/'..' segments before any
+            # native normalization, so refuse them here too: a literal-dot field
+            # must not pass Python preflight only for Node startup to refuse later.
+            require(all(segment not in ('.','..') for segment in re.split(r'[\\/]',raw)))
+            path=Path(raw)
+            require(path.is_absolute() and path.drive and len(path.anchor)>1)
+            require(str(path)==os.path.realpath(path) and path.resolve(strict=True)==path)
+            stat=path.lstat()
+            require(stat.st_mode&0o170000==0o100000 and not getattr(stat,'st_reparse_tag',0))
+            if suffix=='entry':
+                entry=ROOT/LOCAL_WORKER_ENTRY
+                require(entry.is_absolute() and str(path)==os.path.normpath(str(entry)))
+        require(value['pythonPath']==profile['pythonExecutable']
+            and value['pythonSha256']==profile['pythonSha256'])
+        for suffix in ('python','entry','task','runtime'):
+            require(digest(value[suffix+'Path'])==value[suffix+'Sha256'])
+    except (OSError,KeyError,ValueError):require(False)
+    return {'localWorkerStatusBinding':{k:str(value[k]) for k in LOCAL_WORKER_STATUS_KEYS}}
+
+
 def rook_frame_fields(profile, profile_sha):
     if 'rookEnrollment' not in profile:
         return {}
@@ -131,12 +174,12 @@ def rook_frame_fields(profile, profile_sha):
     return {'rookEnrollment': {**record, 'boardPath': str(board), 'approvalRef': profile_sha}}
 
 
-def capture_source_paths(runtime,settings=None):
+def capture_source_paths(runtime,settings=None,*,worker_status=False):
     # The role helpers supply file permissions/process identity only. No role
     # profile, credential, terminal proof or canonical database is opened.
     import recall_process_candidate as roles
     require(Path(roles.__file__).resolve()==Path(__file__).resolve().parent/'recall_process_candidate.py')
-    return source_paths(project=True,settings=settings)|roles.source_paths(runtime)|{ROOT/'integrations/mesh_launcher_window.py'}
+    return source_paths(project=True,settings=settings,worker_status=worker_status)|roles.source_paths(runtime)|{ROOT/'integrations/mesh_launcher_window.py'}
 
 
 def capture_frame(p):
@@ -209,7 +252,7 @@ await confinedPath(native.options.profile.workspace);
 
 
 def inspect_capture(p,path,expected_sha,approval_path):
-    require(os.name=='nt' and set(p)-{'rookEnrollment','codexDesktopOptions'}=={'schema','workspace','pythonExecutable','nodeExecutable','pythonSha256','nodeSha256',
+    require(os.name=='nt' and set(p)-{'rookEnrollment','codexDesktopOptions','localWorkerStatusBinding'}=={'schema','workspace','pythonExecutable','nodeExecutable','pythonSha256','nodeSha256',
         'sourceHashes','settings','attemptPath','stdoutPath','stderrPath','runtime','ownerSid','pwshSha256','projectCapture'})
     require(Path(p['workspace']).resolve()==ROOT and Path(p['pythonExecutable']).resolve()==Path(sys.executable).resolve()
         and digest(sys.executable)==p['pythonSha256'])
@@ -217,10 +260,10 @@ def inspect_capture(p,path,expected_sha,approval_path):
     runtime=p['runtime'];require(type(runtime) is dict and set(runtime)=={'python','pwsh','mindSource'}
         and Path(runtime['python']).resolve()==Path(sys.executable).resolve())
     pwsh=Path(runtime['pwsh']);require(pwsh.is_absolute() and pwsh.resolve()==pwsh and digest(pwsh)==p['pwshSha256'])
-    pins=p['sourceHashes'];require(type(pins) is dict and source_paths(project=True).issubset({Path(n) for n in pins})
+    pins=p['sourceHashes'];require(type(pins) is dict and source_paths(project=True,worker_status='localWorkerStatusBinding' in p).issubset({Path(n) for n in pins})
         and all(digest(n)==sha for n,sha in pins.items()))
     sys.path.insert(0,str(Path(runtime['mindSource'])));sys.path.insert(0,str(ROOT/'integrations'))
-    require({Path(n) for n in pins}==capture_source_paths(runtime,p['settings']))
+    require({Path(n) for n in pins}==capture_source_paths(runtime,p['settings'],worker_status='localWorkerStatusBinding' in p))
     spec=importlib.util.find_spec('onoes_mind');require(spec is not None
         and Path(spec.origin).resolve()==Path(runtime['mindSource'])/'onoes_mind/__init__.py')
     from onoes_mind.enrollment_store import qualify_private_storage
@@ -242,6 +285,7 @@ def inspect_capture(p,path,expected_sha,approval_path):
     capture_frame(p)
     rook_frame_fields(p, expected_sha)
     codex_frame_fields(p)
+    local_worker_frame_fields(p)
     return p,roles
 
 
@@ -256,7 +300,7 @@ def inspect_launch(path,expected_sha,approval_path):
     require(type(p) is dict)
     if p.get('schema')==CAPTURE_SCHEMA:return inspect_capture(p,path,expected_sha,approval_path)
     project=p.get('schema')=='onoes-mesh-native-launch/v2'
-    require(set(p)-{'rookEnrollment','codexDesktopOptions'}=={'schema','workspace','pythonExecutable','nodeExecutable',
+    require(set(p)-{'rookEnrollment','codexDesktopOptions','localWorkerStatusBinding'}=={'schema','workspace','pythonExecutable','nodeExecutable',
         'pythonSha256','nodeSha256','sourceHashes','readerProfile','readerProfileSha256',
         'settings','attemptPath','stdoutPath','stderrPath'} | ({'projectSync'} if project else set()))
     require(p['schema'] in ('onoes-mesh-native-launch/v1','onoes-mesh-native-launch/v2') and Path(p['workspace']).resolve()==ROOT)
@@ -265,7 +309,8 @@ def inspect_launch(path,expected_sha,approval_path):
     node=Path(p['nodeExecutable']);require(node.is_absolute() and node.resolve()==node and digest(node)==p['nodeSha256'])
     settings=p['settings']
     check_settings(settings,allow_native_worker=project)
-    pins=p['sourceHashes'];require(type(pins) is dict and {Path(n) for n in pins}==source_paths(project=project,settings=p['settings']))
+    pins=p['sourceHashes'];require(type(pins) is dict and {Path(n) for n in pins}==source_paths(project=project,settings=p['settings'],
+        worker_status='localWorkerStatusBinding' in p))
     require(all(digest(n)==s for n,s in pins.items()))
     if project:sys.path.insert(0,str(ROOT/'integrations'))
     reader_path=Path(p['readerProfile']);reader_raw=reader_path.read_bytes()
@@ -289,6 +334,7 @@ def inspect_launch(path,expected_sha,approval_path):
     require(len({p[n] for n in ('attemptPath','stdoutPath','stderrPath')})==3)
     rook_frame_fields(p, expected_sha)
     codex_frame_fields(p)
+    local_worker_frame_fields(p)
     return p,roles
 
 
@@ -316,6 +362,7 @@ def native_frame(p,roles,approval_path,profile_sha):
     options = _mind_frame(p,roles,approval_path,profile_sha)
     options.update(rook_frame_fields(p, profile_sha))
     options.update(codex_frame_fields(p))
+    options.update(local_worker_frame_fields(p))
     require(len(json.dumps(options).encode('utf-8')) <= 16384)
     return options
 

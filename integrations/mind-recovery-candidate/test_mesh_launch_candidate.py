@@ -104,7 +104,7 @@ class MeshLaunchRefusalTests(unittest.TestCase):
     def test_uncertain_identity_keeps_original_child_and_durable_pid_without_delivering_input(self):
         import recall_process_candidate as roles
         with tempfile.TemporaryDirectory(prefix='mesh-launch-uncertain-') as directory:
-            root=Path(directory)
+            root=Path(directory).resolve()
             p=dict(nodeExecutable=shutil.which('node'),settings={'MESH_PREVIEW_PORT':'0'},
                 attemptPath=str(root/'attempt'),stdoutPath=str(root/'out'),stderrPath=str(root/'err'),
                 readerProfile='synthetic-reader',readerProfileSha256='synthetic-reader-hash')
