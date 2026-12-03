@@ -448,6 +448,12 @@ export function createRelayMessenger({document}) {
   agentToggle.setAttribute('aria-expanded', 'false'); agentToggle.dataset.agentId = '';
   header.append(historyToggle, title, agentToggle);
 
+  // Move the EXISTING recovery notice directly under the header of the full-screen
+  // messenger so it stays visible for Echo and Nims when access is lost. Same node,
+  // IDs and captured click handler; app.js still owns hidden/disabled/text state.
+  const recovery = document.getElementById('relay-session-recovery');
+  if (recovery) recovery.remove(); // detached until mounted below the header; never cloned
+
   const ordinaryBody = document.createElement('div');
   ordinaryBody.className = 'relay-messenger-body';
   ordinaryBody.append(historyEl, chatStatus, sendForm);
@@ -470,11 +476,13 @@ export function createRelayMessenger({document}) {
     dialog.append(bar, content);
     close.addEventListener('click', () => dialog.close());
     dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
-    // Native close (button, Escape, backdrop): reflect state on the opener and return
-    // focus to it. No focus-set tracking; the opener is the only focus target.
+    // Native close already restores focus. A queued close event must not steal
+    // focus from a composer (or any other control) the user has since selected.
     dialog.addEventListener('close', () => {
       opener.setAttribute('aria-expanded', 'false');
-      if (available && typeof opener.focus === 'function') {
+      const active = document.activeElement;
+      const needsRestore = !active || active === document.body || active === dialog || dialog.contains?.(active);
+      if (available && needsRestore && typeof opener.focus === 'function') {
         try { opener.focus({ preventScroll: true }); } catch { opener.focus(); }
       }
     });
@@ -528,7 +536,9 @@ export function createRelayMessenger({document}) {
   for (const node of [document.getElementById('relay-task-progress-open'),document.querySelector('.relay-conversation-details')]) if (node) more.append(node);
   if (rook) more.append(rook);
 
-  frame.append(header, ordinaryBody, nativeBody, agentDrawer.dialog, historyDrawer.dialog);
+  frame.append(header);
+  if (recovery) frame.append(recovery); // directly after the header, outside dialogs/More/bodies
+  frame.append(ordinaryBody, nativeBody, agentDrawer.dialog, historyDrawer.dialog);
   panel.append(frame);
 
   const nativeVisible = () => !!(nativeRoot && !nativeBody.hidden);

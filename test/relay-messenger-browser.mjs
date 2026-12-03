@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 const {chromium}=await import(process.env.M5_NODES_PLAYWRIGHT ? pathToFileURL(process.env.M5_NODES_PLAYWRIGHT).href : 'file:///C:/Users/eMitchell109/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs');
 const root=fileURLToPath(new URL('..',import.meta.url));
-const proof=process.env.MESH_BROWSER_PROOF_DIR||resolve(root,'data','relay-messenger-browser-'+randomUUID());
+const proof=process.env.M5_NODES_PROOF_DIR||resolve(root,'data','relay-messenger-browser-'+randomUUID());
 await mkdir(proof,{recursive:true});
 function boot(createRelayChat){
   document.querySelectorAll('[role="tabpanel"]').forEach(p=>p.hidden=true);
@@ -40,6 +40,13 @@ function boot(createRelayChat){
   const lock=document.getElementById('demo-end');lock.disabled=false;
   lock.addEventListener('click',()=>window.fixtureChat.clear());
   window.fixtureBack=0;document.getElementById('tab-overview').addEventListener('click',()=>window.fixtureBack++);
+  // Presentation-only recovery fixture: mirrors app.controls after an existing successful
+  // admission. It never performs auth, never sends, and records clicks only.
+  window.fixtureRecoveryClicks=0;
+  const recovery=document.getElementById('relay-session-recovery');
+  const start=document.getElementById('relay-session-start');
+  start.addEventListener('click',()=>{window.fixtureRecoveryClicks++;recovery.hidden=true;window.fixtureChat.setAvailable(true);});
+  window.fixtureLoseAccess=()=>{window.fixtureChat.clear();recovery.hidden=false;document.getElementById('relay-session-state').textContent='Relay access was lost. Start a fresh local session.';start.disabled=false;};
 }
 const setup='<script type="module">import {createRelayChat} from "/chat.mjs";('+boot.toString()+')(createRelayChat);</script>';
 const markup=(await readFile(root+'/public/index.html','utf8')).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace('</body>',setup+'</body>');
@@ -65,6 +72,8 @@ try{
     await page.goto('http://127.0.0.1:'+server.address().port);
     const badge=page.locator('#relay-agent-toggle'),menus=page.locator('#relay-history-toggle');
     await badge.waitFor();assert.equal(await badge.textContent(),'Choose agent');
+    assert.ok(await page.locator('#relay-session-recovery').evaluate(el=>el.hidden&&el.getBoundingClientRect().height===0),'Hidden recovery occupies no space');
+    assert.ok(await page.evaluate(()=>document.getElementById('relay-session-recovery').closest('.relay-messenger')!==null),'Recovery notice lives inside the full-screen messenger');
     const choose=async id=>{
       await badge.click();await page.locator('#relay-agent-drawer[open]').waitFor();
       await page.locator('#relay-agent-drawer button[data-agent-id="'+id+'"]').click();
@@ -101,6 +110,11 @@ try{
     await menus.click();await page.locator('#relay-chat-current').click();
     await page.locator('#relay-history-drawer').waitFor({state:'hidden'});
     assert.equal(await input.inputValue(),'Unsent Echo draft','Original draft restored again');
+    await choose('echo');
+    await menus.click();await page.locator('#relay-chat-current').click();
+    await page.locator('#relay-history-drawer').waitFor({state:'hidden'});
+    await page.waitForFunction(()=>document.getElementById('relay-chat').textContent.includes('Echo message '));
+    await input.fill('Unsent Echo draft');
     await choose('cyony');await menus.click();
     await page.waitForFunction(()=>!document.getElementById('relay-previous-session').disabled);
     await page.locator('#relay-previous-session-cyony-session').waitFor({state:'attached'});
@@ -167,6 +181,86 @@ try{
     assert.equal(await nativeInput.inputValue(),'Unsent Nims draft','Unsent Nims draft survives viewport restore');
     await choose('echo');assert.equal(await input.inputValue(),'Unsent Echo draft','Ordinary draft survives keyboard viewport cycle');
     await choose('nims');assert.equal(await nativeInput.inputValue(),'Unsent Nims draft','Unsent Nims draft survives for native screenshot');
+    for(const origin of ['echo','nims']){
+      await choose(origin);
+      if(origin==='echo'){
+        await menus.click();await page.locator('#relay-chat-current').click();
+        await page.locator('#relay-history-drawer').waitFor({state:'hidden'});
+      }
+      if(origin==='nims'){
+        await menus.click();
+        await page.waitForFunction(()=>!document.getElementById('nims-native-conversation').disabled);
+        await page.locator('#nims-native-conversation').selectOption('11111111-1111-4111-8111-111111111111');
+        await page.locator('#relay-history-drawer').waitFor({state:'hidden'});
+        await native.locator('article').first().waitFor();
+        await nativeInput.fill('Lost Nims draft');
+      }else{
+        await page.waitForFunction(()=>document.getElementById('relay-chat').textContent.includes('Echo message '));
+        await input.fill('Lost Echo draft');
+      }
+      await page.evaluate(()=>window.fixtureLoseAccess());
+      const recoveryBox=await page.evaluate(()=>{
+        const r=document.getElementById('relay-session-recovery'),b=document.getElementById('relay-session-start');
+        const notice=r.getBoundingClientRect(),button=b.getBoundingClientRect(),frame=document.querySelector('.relay-messenger').getBoundingClientRect(),header=document.querySelector('.relay-messenger-header').getBoundingClientRect();
+        return {visible:!r.hidden,noticeTop:notice.top,noticeBottom:notice.bottom,noticeHeight:notice.height,noticeLeft:notice.left,noticeRight:notice.right,buttonTop:button.top,buttonBottom:button.bottom,buttonWidth:button.width,buttonHeight:button.height,headerBottom:header.bottom,frameTop:frame.top,frameBottom:frame.bottom,frameLeft:frame.left,frameRight:frame.right,startDisabled:b.disabled};
+      });
+      assert.ok(recoveryBox.visible,'Recovery notice stays visible in the messenger for '+origin+' origin: '+JSON.stringify(recoveryBox));
+      assert.ok(recoveryBox.noticeTop>=recoveryBox.headerBottom-1&&recoveryBox.noticeBottom<=recoveryBox.frameBottom+1,'Recovery notice sits inside the messenger directly under the header: '+JSON.stringify(recoveryBox));
+      assert.ok(recoveryBox.noticeLeft>=recoveryBox.frameLeft-1&&recoveryBox.noticeRight<=recoveryBox.frameRight+1,'Recovery notice inside the viewport: '+JSON.stringify(recoveryBox));
+      assert.ok(recoveryBox.noticeHeight>0,'Recovery notice has a real rectangle: '+JSON.stringify(recoveryBox));
+      assert.equal(recoveryBox.startDisabled,false,'Recovery button enabled after access loss');
+      assert.ok(recoveryBox.buttonHeight>=44&&recoveryBox.buttonWidth>=44,'Recovery button hit-testable at 44px: '+JSON.stringify(recoveryBox));
+      assert.ok(recoveryBox.buttonTop>=recoveryBox.frameTop&&recoveryBox.buttonBottom<=recoveryBox.frameBottom,'Recovery button inside the viewport: '+JSON.stringify(recoveryBox));
+      assert.ok(await page.locator('#relay-text').isDisabled(),'Composer stays disabled while access is lost');
+      assert.ok(await page.locator('#relay-chat-agent').isDisabled(),'Agent picker stays disabled while access is lost');
+      assert.equal(await input.inputValue(),'','Echo draft cleared on access loss');
+      assert.equal(await nativeInput.inputValue(),'','Nims draft cleared on access loss');
+      assert.equal(await ordinary.evaluate(e=>e.textContent.includes('Synthetic history')),false,'Ordinary history cleared on access loss');
+      assert.equal(await native.locator('article').count(),0,'Native history cleared on access loss');
+      assert.equal(await badge.textContent(),'Choose agent','Agent badge reset on access loss');
+      assert.equal(await page.locator('.relay-messenger-agents button').count(),0,'No agent badges left in the picker after access loss');
+      const expectedRecoveryClicks=await page.evaluate(()=>window.fixtureRecoveryClicks);
+      await page.locator('#relay-session-start').click();
+      await page.waitForFunction(count=>window.fixtureRecoveryClicks===count,expectedRecoveryClicks+1);
+      await page.waitForFunction(()=>document.getElementById('relay-session-recovery').hidden);
+      await page.waitForFunction(()=>!document.getElementById('relay-chat-agent').disabled);
+      assert.ok(await page.locator('#relay-session-recovery').evaluate(el=>el.hidden&&el.getBoundingClientRect().height===0),'Restored: recovery notice hidden again and takes no space');
+      assert.equal(await page.evaluate(c=>window.fixtureRecoveryClicks===c,expectedRecoveryClicks+1),true,'Recovery button handled exactly one actual click per origin');
+      await choose('echo');
+      await page.waitForFunction(()=>!document.getElementById('relay-text').disabled);
+      await input.focus();await input.fill('Recovered Echo draft');
+      assert.equal(await input.inputValue(),'Recovered Echo draft','Restored Echo composer focusable and fillable');
+      assert.equal(await page.evaluate(()=>document.activeElement.id),'relay-text','Restored Echo composer focus');
+      // Deliver the late native-dialog close event AFTER the user focuses input.
+      // The old handler moved focus back to the header and could close a phone keyboard.
+      assert.equal(await page.evaluate(id=>{
+        document.getElementById(id).focus();
+        for(const drawer of document.querySelectorAll('.relay-messenger-drawer'))drawer.dispatchEvent(new Event('close'));
+        return document.activeElement.id;
+      },'relay-text'),'relay-text','Late drawer close preserves Echo composer focus');
+
+      await choose('nims');await menus.click();
+      await page.waitForFunction(()=>!document.getElementById('nims-native-conversation').disabled);
+      await page.locator('#nims-native-conversation').selectOption('11111111-1111-4111-8111-111111111111');
+      await page.locator('#relay-history-drawer').waitFor({state:'hidden'});
+      await native.locator('article').first().waitFor();
+      assert.ok(await native.evaluate(e=>e.textContent.includes('Native fixture')),'Fixture conversation A history loaded after recovery');
+      await nativeInput.focus();await nativeInput.fill('Recovered Nims draft');
+      assert.equal(await nativeInput.inputValue(),'Recovered Nims draft','Restored Nims native composer focusable and fillable');
+      assert.equal(await page.evaluate(()=>document.activeElement.id),'nims-message','Restored Nims composer focus');
+      // Deliver the late native-dialog close event AFTER the user focuses input.
+      // The old handler moved focus back to the header and could close a phone keyboard.
+      assert.equal(await page.evaluate(id=>{
+        document.getElementById(id).focus();
+        for(const drawer of document.querySelectorAll('.relay-messenger-drawer'))drawer.dispatchEvent(new Event('close'));
+        return document.activeElement.id;
+      },'nims-message'),'nims-message','Late drawer close preserves Nims composer focus');
+
+      assert.equal(await page.evaluate(()=>window.fixtureWrites.length),0,'No synthetic writes during recovery');
+    }
+    await choose('echo');
+    await menus.click();await page.locator('#relay-chat-current').click();
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     for(const theme of width===390?['dark','light']:['dark']){
       await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
       await page.screenshot({path:proof+'/synthetic-messenger-'+width+'-'+theme+'.png',fullPage:true});
@@ -187,7 +281,7 @@ try{
     assert.equal(await page.evaluate(()=>window.fixtureBack),1,'Locked workspace navigation remains reachable');
     assert.equal(await page.evaluate(()=>window.fixtureWrites.length),0);
     assert.deepEqual(errors,[]);
-    results.push({width,height,geometry,nativePickerWithoutLegacyEntry:true,bothJumpArrows:true,draftsPreserved:true,olderReadingPosition:true,savedChatSwitching:true,keyboardCheck:'simulated visualViewport event, not physical keyboard',keyboardOffsetPanCheck:'simulated visualViewport height 260/offsetTop 48, not physical-phone acceptance',nativeComposeUnderKeyboard:true,privacyCleared:true,newChatCancelledWithoutWrite:true,pageErrors:0});
+    results.push({width,height,geometry,nativePickerWithoutLegacyEntry:true,bothJumpArrows:true,draftsPreserved:true,olderReadingPosition:true,savedChatSwitching:true,keyboardCheck:'simulated visualViewport event, not physical keyboard',keyboardOffsetPanCheck:'simulated visualViewport height 260/offsetTop 48, not physical-phone acceptance',nativeComposeUnderKeyboard:true,recoveryCheck:'fixture-driven loss/recovery only, no real auth tested',privacyCleared:true,newChatCancelledWithoutWrite:true,pageErrors:0});
     await page.close();
   }
   await writeFile(proof+'/BROWSER.json',JSON.stringify({passed:true,scope:'SYNTHETIC candidate: actual UI/core/DOM, local fixture requests only',liveServiceContact:false,modelCalls:0,results},null,2));
