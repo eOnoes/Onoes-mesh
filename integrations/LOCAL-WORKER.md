@@ -40,6 +40,30 @@
    whether to apply it to the isolated worktree. Fixed checks are static and
    content-only; no functional test runs automatically.
 
+## Echo-supervised use
+
+Nims prepares and reviews the task scope, fixed checks and the exact pinned
+runtime, then hands Echo that reviewed packet. Using its existing local
+terminal, Echo previews with the packet arguments, runs once, and reads
+`status` only after the terminal command has completed. If the command is
+still running, Echo waits on the same existing terminal handle; it never
+launches a replacement run or clears a lease. Echo respects the packet's
+attempts, repair and tool caps and does not invent broader permissions,
+another task or model, a new service, or extra message authorization.
+
+A completed command can show exit code 0, no error, the expected worker JSON
+and separate informational text saying auto-approved under an existing saved
+rule. That notice differs from genuinely pending approval or no execution; in
+this trial the run completed and its checks passed. Keep all approval controls
+intact, stop on actual pending approval, an error or uncertainty, and never
+hide notices or add always-approvals, bypass flags or policy changes.
+
+Nims independently reviews the diff and relevant checks before any
+integration. Echo reports only the staged candidate and recorded status, not
+production completion or whole-writer quiescence. One bounded disposable task
+worked; this proves nothing about arbitrary builds, and no auto workers, new
+routes or memory permissions were activated.
+
 ## Limits and review
 
 This is a small Python task layer over the existing DSH headless worker, not a
