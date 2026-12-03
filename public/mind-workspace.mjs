@@ -193,7 +193,7 @@ export function createMindRecallView({root,request,doc=globalThis.document}){
  const section=node('section');section.className='box section-gap';
  const check=node('button','Check memory connection');check.type='button';
  const label=node('label','Search Onoes-Mind');label.htmlFor='mind-query';
- const query=node('input');query.id='mind-query';query.maxLength=512;
+ const query=node('input');query.id='mind-query';query.maxLength=512;query.setAttribute('type','search');query.setAttribute('enterkeyhint','search');
  const read=node('button','Read matching memories');read.type='button';
  const clear=node('button','Clear memory view');clear.type='button';
  const state=node('p','Memory connection not checked. Saved Workroom context above is a separate source.');state.setAttribute('role','status');
@@ -218,7 +218,7 @@ export function createMindRecallView({root,request,doc=globalThis.document}){
   catch{if(turn===epoch){configured=false;state.textContent='Memory connection unavailable. No records were read.';}}
   finally{if(turn===epoch){busy=false;controls();}}
  });
- read.addEventListener('click',async()=>{
+ async function readMatching(){
   if(!available||!configured||busy||!query.value.trim())return;
   reset('Reading matching memories…');busy=true;controls();const turn=epoch;
   try{
@@ -232,6 +232,10 @@ export function createMindRecallView({root,request,doc=globalThis.document}){
    state.textContent='Memory snapshot retrieved. Read again for corrections or deletion updates.';
   }catch{if(turn===epoch)reset('Memory read unavailable or invalid. Previous results cleared.');}
   finally{if(turn===epoch){busy=false;controls();}}
+ }
+ read.addEventListener('click',readMatching);
+ query.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&!event.isComposing&&!event.repeat){event.preventDefault();return readMatching();}
  });
  controls();return {
   setTasks(tasks){taskIds = new Set((tasks || []).map(task => task.id));syncSourceLinks();},
