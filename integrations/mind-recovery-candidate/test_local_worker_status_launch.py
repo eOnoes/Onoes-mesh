@@ -2,6 +2,10 @@
 
 No processes, services, credentials or real private files are touched. Only
 synthetic profile fixtures inside owned temporary roots exercise the helper.
+Preflight strictly pins code (profile Python executable and fixed entry);
+task/runtime report metadata is validated lexically only, with availability
+and digest verification deferred to the qualified Node reader before each
+explicit status execution.
 """
 import hashlib
 import os
@@ -89,6 +93,10 @@ class LocalWorkerStatusBindingTests(unittest.TestCase):
         result=launch.local_worker_frame_fields(profile)
         self.assertTrue(all(type(v) is str for v in result['localWorkerStatusBinding'].values()))
         profile['localWorkerStatusBinding']['taskPath']=self.canonical['entry']
+        result=launch.local_worker_frame_fields(profile)
+        self.assertEqual(result,{'localWorkerStatusBinding':profile['localWorkerStatusBinding']})
+        self.assertIsNot(result['localWorkerStatusBinding'],profile['localWorkerStatusBinding'])
+        profile['localWorkerStatusBinding']['pythonPath']=self.canonical['entry']
         with self.assertRaises(launch.LaunchError):
             launch.local_worker_frame_fields(profile)
 
@@ -113,14 +121,18 @@ class LocalWorkerStatusBindingTests(unittest.TestCase):
                 with self.subTest(key=key,bad=bad), self.assertRaises(launch.LaunchError):
                     launch.local_worker_frame_fields(self.bound_profile(**{key:bad}))
         for suffix in ('python','entry','task','runtime'):
-            for bad in ('a'*64,'A'*64,'0'*63,'0'*65,'g'*64):
+            invalid=('A'*64,'0'*63,'0'*65,'g'*64)
+            if suffix in ('python','entry'):invalid+=('a'*64,)
+            for bad in invalid:
                 with self.subTest(key=suffix+'Sha256',bad=bad), self.assertRaises(launch.LaunchError):
                     launch.local_worker_frame_fields(self.bound_profile(**{suffix+'Sha256':bad}))
         for suffix in ('python','entry','task','runtime'):
-            for bad in ('','not-absolute.json',
-                        self.canonical['python'].replace('\\','/'),
-                        self.canonical['python']+'\x00',self.canonical['python']+'\x07',
-                        self.canonical['python']+'\x7f'):
+            invalid=('','not-absolute.json',
+                     self.canonical['python']+'\x00',self.canonical['python']+'\x07',
+                     self.canonical['python']+'\x7f')
+            if suffix in ('python','entry'):
+                invalid+=(self.canonical['python'].replace('\\','/'),)
+            for bad in invalid:
                 with self.subTest(key=suffix+'Path',bad=bad), self.assertRaises(launch.LaunchError):
                     launch.local_worker_frame_fields(self.bound_profile(**{suffix+'Path':bad}))
 
@@ -161,11 +173,23 @@ class LocalWorkerStatusBindingTests(unittest.TestCase):
         with self.assertRaises(launch.LaunchError):
             launch.local_worker_frame_fields(self.bound_profile(pythonPath=native_canonical(alternate_python)))
 
-    def test_all_four_hashes_are_verified_on_every_helper_call(self):
+    def test_all_four_digest_syntax_is_rejected_and_code_digests_are_verified_on_every_call(self):
+        # A syntactically valid wrong digest is refused at preflight only for
+        # code (python/entry); task/runtime valid-shape wrong hashes stay for
+        # the Node reader's explicit-read verification. Invalid syntax (case,
+        # length, nonhex) still fails all four pairs.
+        for suffix in ('python','entry'):
+            profile=self.bound_profile(**{suffix+'Sha256':'0'*64})
+            with self.subTest(wrong_valid_digest=suffix), self.assertRaises(launch.LaunchError):
+                launch.local_worker_frame_fields(profile)
+        for suffix in ('task','runtime'):
+            profile=self.bound_profile(**{suffix+'Sha256':'0'*64})
+            self.assertEqual(launch.local_worker_frame_fields(profile),
+                             {'localWorkerStatusBinding':profile['localWorkerStatusBinding']})
         profile=self.bound_profile()
         launch.local_worker_frame_fields(profile)
-        for name in ('python','entry','task','runtime'):
-            with self.subTest(mutated=name):
+        for name in ('python','entry'):
+            with self.subTest(mutated_code=name):
                 path=self.files[name]
                 original=path.read_bytes()
                 try:
@@ -176,16 +200,111 @@ class LocalWorkerStatusBindingTests(unittest.TestCase):
                     path.write_bytes(original)
             self.assertEqual(launch.local_worker_frame_fields(profile),
                              {'localWorkerStatusBinding':profile['localWorkerStatusBinding']})
+        for name in ('task','runtime'):
+            path=self.files[name]
+            original=path.read_bytes()
+            try:
+                path.write_bytes(original+b'tampered report metadata')
+                self.assertEqual(launch.local_worker_frame_fields(profile),
+                                 {'localWorkerStatusBinding':profile['localWorkerStatusBinding']})
+            finally:
+                path.write_bytes(original)
+        self.assertEqual(launch.local_worker_frame_fields(profile),
+                         {'localWorkerStatusBinding':profile['localWorkerStatusBinding']})
+
+    def test_absent_metadata_files_never_block_preflight(self):
+        # Missing task/runtime files must not prevent core startup preflight;
+        # this says nothing about whether the Node reader will accept them.
+        profile=self.bound_profile()
+        self.files['task'].unlink()
+        self.files['runtime'].unlink()
+        self.assertEqual(launch.local_worker_frame_fields(profile),
+                         {'localWorkerStatusBinding':profile['localWorkerStatusBinding']})
+
+    def test_preflight_performs_no_metadata_filesystem_access(self):
+        profile=self.bound_profile()
+        self.files['task'].unlink()
+        self.files['runtime'].unlink()
+        metadata={str(self.files['task']),str(self.files['runtime'])}
+        spellings=set()
+        for entry in metadata:
+            spellings.update((entry,entry.replace(os.sep,'/'),entry.replace('/','\\')))
+        real_digest=launch.digest
+        real_lstat=Path.lstat
+        real_resolve=Path.resolve
+        real_realpath=os.path.realpath
+
+        def touches_metadata(candidate):
+            text=str(candidate)
+            return any(text in spellings or text.startswith(spelling+os.sep)
+                       or text.startswith(spelling+'\\') or text.startswith(spelling+'/')
+                       for spelling in spellings)
+
+        def guarded_digest(path):
+            if touches_metadata(path):raise AssertionError('preflight must not hash metadata')
+            return real_digest(path)
+
+        def guarded_lstat(self_path,*args,**kwargs):
+            if touches_metadata(self_path):raise AssertionError('preflight must not stat metadata')
+            return real_lstat(self_path,*args,**kwargs)
+
+        def guarded_resolve(self_path,*args,**kwargs):
+            if touches_metadata(self_path):raise AssertionError('preflight must not resolve metadata')
+            return real_resolve(self_path,*args,**kwargs)
+
+        def guarded_realpath(path,*args,**kwargs):
+            if touches_metadata(path):raise AssertionError('preflight must not realpath metadata')
+            return real_realpath(path,*args,**kwargs)
+
+        with patch.object(launch,'digest',guarded_digest), \
+             patch.object(Path,'lstat',guarded_lstat), \
+             patch.object(Path,'resolve',guarded_resolve), \
+             patch.object(launch.os.path,'realpath',guarded_realpath):
+            result=launch.local_worker_frame_fields(profile)
+        self.assertEqual(result,{'localWorkerStatusBinding':profile['localWorkerStatusBinding']})
+        self.assertIsNot(result['localWorkerStatusBinding'],profile['localWorkerStatusBinding'])
+        for name in ('python','entry'):
+            with self.subTest(code_untrustworthy_while_metadata_absent=name):
+                path=self.files[name]
+                original=path.read_bytes()
+                try:
+                    path.write_bytes(original+b'tampered while metadata absent')
+                    with patch.object(launch,'digest',guarded_digest), \
+                         patch.object(Path,'lstat',guarded_lstat), \
+                         patch.object(Path,'resolve',guarded_resolve), \
+                         patch.object(launch.os.path,'realpath',guarded_realpath):
+                        with self.assertRaises(launch.LaunchError):
+                            launch.local_worker_frame_fields(profile)
+                finally:
+                    path.write_bytes(original)
+
+    def test_missing_code_is_refused_even_when_metadata_is_absent(self):
+        profile=self.bound_profile()
+        self.files['task'].unlink()
+        self.files['runtime'].unlink()
+        for name in ('python','entry'):
+            with self.subTest(missing_code=name):
+                path=self.files[name]
+                original=path.read_bytes()
+                try:
+                    path.unlink()
+                    with self.assertRaises(launch.LaunchError):
+                        launch.local_worker_frame_fields(profile)
+                finally:
+                    path.write_bytes(original)
 
     def test_nonordinary_or_redirected_paths_refuse(self):
-        for suffix in ('python','entry','task','runtime'):
+        # Code (python/entry) stays strict at preflight: directory/redirect/
+        # symlink refusals must remain. Metadata directories are not stat'ed
+        # here; this asserts nothing about Node acceptance.
+        for suffix in ('python','entry'):
             with self.subTest(directory=suffix):
                 directory=self.files[suffix].parent
                 with self.assertRaises(launch.LaunchError):
                     launch.local_worker_frame_fields(self.bound_profile(**{suffix+'Path':native_canonical(directory)}))
         if os.name=='nt':
-            junction=self.root/'status-task-junction'
-            target=self.files['task'].parent
+            junction=self.root/'status-entry-junction'
+            target=self.files['entry'].parent
             created=False
             try:
                 import _winapi
@@ -194,23 +313,45 @@ class LocalWorkerStatusBindingTests(unittest.TestCase):
             except OSError:
                 self.skipTest('this run cannot create an owned junction fixture')
             try:
-                redirected=junction / self.files['task'].name
+                redirected=junction / self.files['entry'].name
                 if not redirected.is_file():
                     self.skipTest('the owned junction fixture did not redirect')
+                profile=self.bound_profile(entryPath=str(redirected))
                 with self.assertRaises(launch.LaunchError):
-                    launch.local_worker_frame_fields(self.bound_profile(taskPath=str(redirected)))
+                    launch.local_worker_frame_fields(profile)
+                python_junction=self.root/'status-python-junction'
+                python_created=False
+                try:
+                    _winapi.CreateJunction(str(self.files['python'].parent),str(python_junction))
+                    python_created=True
+                    redirected_python=python_junction / self.files['python'].name
+                    if redirected_python.is_file():
+                        with self.assertRaises(launch.LaunchError):
+                            launch.local_worker_frame_fields(
+                                self.profile(localWorkerStatusBinding={
+                                    **self.binding(),
+                                    'pythonPath':str(redirected_python),
+                                    'pythonSha256':self.sha['python']})
+                                    )
+                finally:
+                    if python_created:
+                        os.rmdir(str(python_junction))
             finally:
                 if created:
                     os.rmdir(str(junction))
         else:
-            symlink=self.root/'status-symlink'
+            symlink=self.root/'status-entry-symlink'
             try:
-                os.symlink(str(self.files['task']),str(symlink))
+                os.symlink(str(self.files['entry']),str(symlink))
             except OSError:
                 self.skipTest('this platform/user cannot create symlinks')
             try:
+                profile=self.profile(localWorkerStatusBinding={
+                    **self.binding(),
+                    'entryPath':str(symlink),
+                    'entrySha256':self.sha['entry']})
                 with self.assertRaises(launch.LaunchError):
-                    launch.local_worker_frame_fields(self.bound_profile(taskPath=str(symlink)))
+                    launch.local_worker_frame_fields(profile)
             finally:
                 symlink.unlink(missing_ok=True)
 

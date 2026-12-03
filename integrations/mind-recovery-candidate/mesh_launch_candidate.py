@@ -110,10 +110,15 @@ def codex_frame_fields(profile):
 
 
 def local_worker_frame_fields(profile):
-    """Optional pinned read-only local-worker status binding in the native frame.
+    """Optional pinned local-worker status binding in the native frame.
 
-    Read-only: validate the exact binding, verify the four pinned hashes on
-    every call and return a plain copy. No writes, processes or raw paths.
+    Preflight verifies only the code pins (profile Python executable and the
+    fixed entry): realpath/resolve equality, ordinary-file/reparse guards and
+    digest checks on every call. Report metadata (task/runtime) gets lexical
+    path and digest-shape validation only; the qualified Node reader verifies
+    metadata plus code before EVERY explicit status execution. Missing or
+    changed metadata must not prevent core Mesh/Relay/Mind startup. No writes,
+    processes or automatic reads. Returns a fresh plain copy.
     """
     if 'localWorkerStatusBinding' not in profile:return {}
     try:
@@ -132,15 +137,18 @@ def local_worker_frame_fields(profile):
             require(all(segment not in ('.','..') for segment in re.split(r'[\\/]',raw)))
             path=Path(raw)
             require(path.is_absolute() and path.drive and len(path.anchor)>1)
-            require(str(path)==os.path.realpath(path) and path.resolve(strict=True)==path)
-            stat=path.lstat()
-            require(stat.st_mode&0o170000==0o100000 and not getattr(stat,'st_reparse_tag',0))
+            if suffix in ('python','entry'):
+                # Code trust stays strict at preflight; metadata task/runtime
+                # files are never stat'ed, resolved, read or hashed here.
+                require(str(path)==os.path.realpath(path) and path.resolve(strict=True)==path)
+                stat=path.lstat()
+                require(stat.st_mode&0o170000==0o100000 and not getattr(stat,'st_reparse_tag',0))
             if suffix=='entry':
                 entry=ROOT/LOCAL_WORKER_ENTRY
                 require(entry.is_absolute() and str(path)==os.path.normpath(str(entry)))
         require(value['pythonPath']==profile['pythonExecutable']
             and value['pythonSha256']==profile['pythonSha256'])
-        for suffix in ('python','entry','task','runtime'):
+        for suffix in ('python','entry'):
             require(digest(value[suffix+'Path'])==value[suffix+'Sha256'])
     except (OSError,KeyError,ValueError):require(False)
     return {'localWorkerStatusBinding':{k:str(value[k]) for k in LOCAL_WORKER_STATUS_KEYS}}
