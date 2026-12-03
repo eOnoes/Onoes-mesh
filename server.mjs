@@ -1,6 +1,6 @@
 import {configureCodexConversations} from './lib/codex-conversations.mjs';
 import {withRelaySource} from './lib/connection-observations.mjs';
-import {configureMindRecall,recallInput} from './lib/mind-recall.mjs';
+import {configureMindRecall,recallInput,catalogInput} from './lib/mind-recall.mjs';
 import {automationPolicy} from './lib/workroom-automation-store.mjs';
 import {readNemotronQualification} from './lib/nemotron-qualification.mjs';
 import {createNemotronClient} from './lib/nemotron-client.mjs';
@@ -349,6 +349,13 @@ export async function startApp({ port = 0, dataDir = 'data/mesh', registryPath, 
         const body=recallInput(context.body);
         if(!mindRecall)throw new TaskError(503,'Onoes-Mind reader is not connected. Saved Workroom context remains available.');
         const result=await mindRecall.recall(body);if(!current())return;
+        return send(200,result);
+      }
+      if(route==='/api/mind/handoffs'){
+        if(req.method!=='POST')throw new TaskError(405,'Method not allowed.');
+        const body=catalogInput(context.body);
+        if(!mindRecall)throw new TaskError(503,'Onoes-Mind reader is not connected. Saved Workroom context remains available.');
+        const result=await mindRecall.catalog(body);if(!current())return;
         return send(200,result);
       }
       if (route === '/api/commands' && ['GET', 'HEAD'].includes(req.method)) return send(200, { commands: commandChoices });
