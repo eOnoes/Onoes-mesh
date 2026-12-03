@@ -155,7 +155,7 @@ class MeshOverlayTests(unittest.TestCase):
     def test_exact_startup_helpers_install_and_rollback_without_allowing_other_python(self):
         expected={f'integrations/{name}.py' for name in (
             'mesh_startup_candidate','mesh_recovery_candidate','mesh_native_recovery',
-            'mesh_native_pair','mesh_launcher_window')}
+            'mesh_native_pair','mesh_launcher_window','local_worker_candidate')}
         self.assertEqual(overlay.STARTUP_HELPERS,expected)
         for rel in sorted(expected):
             for base in (self.live,self.payload):(base/rel).parent.mkdir(exist_ok=True)
@@ -171,7 +171,7 @@ class MeshOverlayTests(unittest.TestCase):
         for rel in expected:
             if rel.endswith('/mesh_native_pair.py'):self.assertEqual((self.live/rel).read_bytes(),b'# previous helper\r\n')
             else:self.assertFalse((self.live/rel).exists())
-        for rel in ('integrations/other.py','integrations/mesh_startup_candidate.py.extra','integrations/../mesh_startup_candidate.py'):
+        for rel in ('integrations/other.py','integrations/mesh_startup_candidate.py.extra','integrations/../mesh_startup_candidate.py','integrations/local_worker_candidate.py.extra','integrations/local_worker_candidate_other.py'):
             p=copy.deepcopy(self.plan);p['files'][-1]['relativePath']=rel
             self.assertRaises(RuntimeError,overlay.inspect_overlay,p)
 
