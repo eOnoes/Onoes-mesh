@@ -10,7 +10,7 @@ Hi Eddie — here's the short way to use Onoes-Mesh Relay and Mind from your pho
 - Mind: https://emitchell.tail8c4a75.ts.net:8453/#mind
 - Same links work on a PC.
 
-Relay and Mind are the current focus. Workroom, Rook and Inference work is parked — skip Workroom's old trial checklist.
+Relay and Mind on the phone and Echo's PC are the current focus and keep moving forward. Workroom, Rook and Inference work is parked — skip Workroom's old trial checklist. Laptop/browser verification is a later rollout check; it does not block anything you use or test today.
 
 ## Echo Chat (works today)
 
@@ -70,4 +70,4 @@ You can ask Echo to read Nims's current shared handoff from Mind and report its 
 
 ## A Good First Step
 
-Just read an existing Echo conversation or search shared Mind facts. No new task, model load, or acceptance test is required.
+Just read an existing Echo conversation or search shared Mind facts. No new task, model load, or acceptance test is required, and no deferred device check (laptop or otherwise) needs to happen first.
