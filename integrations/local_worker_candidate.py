@@ -468,14 +468,109 @@ def run_task(task_path, runtime_path, expected_sha, *, backend=None, preflight=N
             lease.unlink()
 
 
+def inspect_task(task_path, runtime_path, expected_sha):
+    """Read-only observation of recorded evidence for the derived run slot.
+
+    Reports only what stored PLAN/RESULT/HELD metadata records for this exact
+    task contract. Never probes the worker or model, never touches the lease,
+    workspace, raw logs, history or patch, and never authorizes a retry.
+    """
+    runtime = load_runtime(runtime_path, expected_sha)
+    task = load_task(task_path, runtime)
+    evidence = Path(runtime['run_root']) / task['id']
+    lease = Path(runtime['run_root']) / 'WORKER.lock'
+
+    def present(p):
+        # An existing lease directory, leaf or dangling symlink is present;
+        # never treat a link as absent.
+        return (p.exists() or p.is_symlink() or
+                (hasattr(p, 'is_junction') and p.is_junction()))
+
+    observation = dict(schema='onoes-local-worker-observation/v1', taskId=task['id'],
+                       recordedStatus='NO_RECORDED_RESULT', workerLiveness='UNKNOWN', retryAuthorized=False,
+                       automaticApply=False, functionalTestsVerified=False, leasePresent=present(lease))
+
+    def canonical_dir(p):
+        require(p.is_dir() and not p.is_symlink() and not (hasattr(p, 'is_junction') and p.is_junction()) and
+                p.resolve(strict=True) == p, 'Evidence directory is not canonical.')
+
+    def canonical_leaf(p):
+        require(p.is_file() and not p.is_symlink() and not (hasattr(p, 'is_junction') and p.is_junction()) and
+                p.resolve(strict=True) == p, 'Evidence metadata leaf is not a canonical regular file.')
+        require(p.stat().st_size <= 128_000, 'Evidence metadata document is too large.')
+
+    def valid_attempt(answer):
+        return (type(answer) is dict and type(answer.get('exitCode')) is int and
+                not isinstance(answer['exitCode'], bool) and answer['exitCode'] == 0 and
+                'stopReason' in answer and answer['stopReason'] is None and
+                answer.get('timeout') is False)
+
+    if not present(evidence):
+        return observation
+    canonical_dir(evidence)
+    plan, result, held = evidence / 'PLAN.json', evidence / 'RESULT.json', evidence / 'HELD.json'
+    for leaf in (plan, result, held):
+        if present(leaf):
+            canonical_leaf(leaf)
+    if present(result) and present(held):
+        raise WorkerHeld('Ambiguous recorded evidence: RESULT and HELD are both present.')
+    if (present(result) or present(held)) and not present(plan):
+        raise WorkerHeld('Recorded evidence exists without PLAN; refusing to interpret it.')
+    if not present(plan):
+        observation['recordedStatus'] = 'INCOMPLETE'
+        return observation
+    recorded = read_json(plan)
+    require(json.dumps(recorded.get('task'), sort_keys=True, separators=(',', ':')) ==
+            json.dumps(task, sort_keys=True, separators=(',', ':')) and
+            recorded.get('runtimeSha256') == expected_sha,
+            'Recorded PLAN does not match the loaded task contract.')
+    if present(held):
+        read_json(held)  # Parse only; the raw HELD reason/error text is never echoed.
+        observation['recordedStatus'] = 'HELD'
+        return observation
+    if not present(result):
+        observation['recordedStatus'] = 'INCOMPLETE'
+        return observation
+    recorded = read_json(result)
+    require(recorded.get('taskId') == task['id'], 'Recorded RESULT task identity does not match.')
+    require(recorded.get('status') in ('READY_FOR_REVIEW', 'CHECKS_FAILED'), 'Recorded RESULT status is unrecognized.')
+    require(recorded.get('checks') == 'STATIC_AND_CONTENT_ONLY', 'Recorded RESULT checks are not static/content-only.')
+    for key in ('sourceApplied', 'automaticApply', 'functionalCodeTestsRun'):
+        require(recorded.get(key) is False, 'Recorded RESULT safety flag is not exactly false: ' + key + '.')
+    maximum = 1 + task.get('repairs', 1)
+    model_tasks = recorded.get('modelTasks')
+    require(type(model_tasks) is int and not isinstance(model_tasks, bool) and 1 <= model_tasks <= maximum,
+            'Recorded RESULT modelTasks count is invalid.')
+    # A post-review repair may leave an older RESULT behind; never select it silently.
+    for child in evidence.iterdir():
+        later = re.match(r'attempt-([0-9]+)(?:-|\.jsonl$)', child.name, re.IGNORECASE)
+        require(later is None or int(later[1]) <= model_tasks,
+                'Recorded RESULT predates later attempt evidence.')
+    attempts = recorded.get('attempts')
+    require(type(attempts) is list and len(attempts) == model_tasks and all(valid_attempt(a) for a in attempts),
+            'Recorded RESULT attempts are invalid.')
+    changed = recorded.get('changedFiles')
+    require(type(changed) is list and all(type(name) is str for name in changed) and
+            len(set(changed)) == len(changed) and set(changed) <= set(task['allowed_files']),
+            'Recorded RESULT changedFiles are invalid.')
+    observation['recordedStatus'] = recorded['status']
+    observation['modelTasks'] = model_tasks
+    observation['changedFiles'] = list(changed)
+    observation['checks'] = 'STATIC_AND_CONTENT_ONLY'
+    return observation
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['preview', 'run'])
+    parser.add_argument('action', choices=['status', 'preview', 'run'])
     parser.add_argument('--task', required=True)
     parser.add_argument('--runtime', required=True)
     parser.add_argument('--runtime-sha256', required=True)
     args = parser.parse_args()
     try:
+        if args.action == 'status':
+            print(json.dumps(inspect_task(args.task, args.runtime, args.runtime_sha256)))
+            return 0
         if args.action == 'preview':
             runtime = load_runtime(args.runtime, args.runtime_sha256)
             task = load_task(args.task, runtime)

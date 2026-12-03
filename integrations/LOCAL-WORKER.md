@@ -21,6 +21,21 @@
    `run` can still be refused later if circumstances change.
 5. Inspect the evidence: the staged workspace, `review.patch` and `RESULT.json`.
    Passing fixed checks yield `READY_FOR_REVIEW`, never an applied change.
+   For a read-only recorded-status view without a model call — same arguments
+   and `status` in place of `preview`:
+
+   ```powershell
+   python -B integrations/local_worker_candidate.py status --task TASK.json --runtime RUNTIME.json --runtime-sha256 HASH
+   ```
+
+   `status` reports only recorded evidence for this exact task contract
+   (`NO_RECORDED_RESULT`, `INCOMPLETE`, `HELD`, `READY_FOR_REVIEW` or
+   `CHECKS_FAILED`). Worker liveness is always `UNKNOWN` — an absent record is
+   not proof nothing is running, and a recorded result is not liveness, writer
+   quiescence, functional-test pass, retry authorization or approval. It never
+   writes, touches the lease or starts a process.
+   If later attempt evidence exists beyond the saved result, status refuses it
+   pending supervisor reconciliation; it never silently selects the older result.
 6. Review the diff and run appropriate functional tests yourself, then decide
    whether to apply it to the isolated worktree. Fixed checks are static and
    content-only; no functional test runs automatically.
