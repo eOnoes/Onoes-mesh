@@ -156,10 +156,11 @@ test('exact FIXED command, args and options; no shell, no env config', async () 
   }
 });
 
-test('each of the 4 pinned files: wrong digest rejects construction; mutation after creation blocks exec', async () => {
+test('code pins: wrong digest rejects construction; metadata pins: construction succeeds, observe refuses; mutation after creation blocks exec', async () => {
   const { dir, files, contents, binding } = await createFixture();
   try {
     const keys = ['pythonPath', 'entryPath', 'taskPath', 'runtimePath'];
+    const codeKeys = new Set(['pythonPath', 'entryPath']);
     const digestKey = {
       pythonPath: 'pythonSha256',
       entryPath: 'entrySha256',
@@ -168,13 +169,27 @@ test('each of the 4 pinned files: wrong digest rejects construction; mutation af
     };
 
     for (const key of keys) {
-      // (a) Construction with a wrong digest for this file must be rejected generically.
+      // (a) Construction with a wrong CODE digest (python/entry) must be rejected
+      //     generically. A wrong task/runtime METADATA digest must ALLOW construction:
+      //     metadata is not read at creation; the next explicit observe must refuse
+      //     BEFORE executing.
       const wrongDigest = { ...binding, [digestKey[key]]: sha256Hex('WRONG-DIGEST-FOR-' + key) };
       const { execute: wrongExec, calls: wrongCalls } = makeStubExec({
         stdout: JSON.stringify(syntheticDto()),
       });
-      await rejectsGeneric(createPinnedLocalWorkerStatus(wrongDigest, { execute: wrongExec }));
-      assert.equal(wrongCalls.length, 0); // zero subprocesses on the rejected construction
+      if (codeKeys.has(key)) {
+        await rejectsGeneric(createPinnedLocalWorkerStatus(wrongDigest, { execute: wrongExec }));
+        assert.equal(wrongCalls.length, 0); // zero subprocesses on the rejected construction
+      } else {
+        // Must NOT throw: valid code pins, only optional metadata digest is wrong.
+        const observeWrongMeta = await createPinnedLocalWorkerStatus(wrongDigest, {
+          execute: wrongExec,
+        });
+        assert.ok(typeof observeWrongMeta === 'function');
+        assert.equal(wrongCalls.length, 0); // construction reads no metadata files
+        await rejectsGeneric(observeWrongMeta());
+        assert.equal(wrongCalls.length, 0); // metadata mismatch refused before execute
+      }
 
       // (b) Good construction, then mutate exactly this pinned file with the binding
       //     digests untouched: observe must reject BEFORE executing, then restore.
@@ -260,10 +275,18 @@ test('invalid binding shapes, schemas, paths and digests are rejected', async ()
       createPinnedLocalWorkerStatus({ ...binding, taskPath: '' }, { execute }),
       TypeError,
     );
-    await assert.rejects(
-      createPinnedLocalWorkerStatus({ ...binding, taskPath: join(dir, 'missing-task.json') }, { execute }),
-      (error) => error.message === GENERIC_MESSAGE,
+    // Missing task METADATA file: structurally valid binding, so construction now
+    // SUCCEEDS (metadata is not read at creation); the explicit observe refuses.
+    const { execute: missingTaskExec, calls: missingTaskCalls } = makeStubExec({
+      stdout: JSON.stringify(syntheticDto()),
+    });
+    const observeMissingTask = await createPinnedLocalWorkerStatus(
+      { ...binding, taskPath: join(dir, 'missing-task.json') },
+      { execute: missingTaskExec },
     );
+    assert.equal(missingTaskCalls.length, 0);
+    await rejectsGeneric(observeMissingTask());
+    assert.equal(missingTaskCalls.length, 0); // refused before execute
     await assert.rejects(
       createPinnedLocalWorkerStatus({ ...binding, pythonSha256: 'ABCDEF' }, { execute }),
       TypeError,
@@ -490,6 +513,86 @@ test('composition with createLocalWorkerObservation projects safely with unknown
     assert.equal(result.retryAuthorized, false);
     assert.equal(result.automaticApply, false);
     assert.equal(result.functionalTestsVerified, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('missing report metadata: construction succeeds with 0 executes; observe refuses; restore exact bytes then read fresh DTO', async () => {
+  const { dir, files, contents, binding } = await createFixture();
+  try {
+    // Remove BOTH optional report-metadata files before construction.
+    const originalTaskBytes = await readFile(files.taskPath);
+    const originalRuntimeBytes = await readFile(files.runtimePath);
+    await rm(files.taskPath, { force: true });
+    await rm(files.runtimePath, { force: true });
+
+    const { execute, calls } = makeStubExec({ stdout: JSON.stringify(syntheticDto()) });
+    // Valid code pins + missing metadata must still yield a working callback.
+    const observe = await createPinnedLocalWorkerStatus(binding, { execute });
+    assert.equal(calls.length, 0); // construction never reads metadata files
+
+    // Explicit read refuses generically, before executing anything.
+    await rejectsGeneric(observe());
+    assert.equal(calls.length, 0); // no automatic recovery, no poll, no cache
+
+    // Observation core sanitizes the refusal: configured true, available false, UNKNOWN.
+    const observation = createLocalWorkerObservation({ observe, timeoutMs: 8000 });
+    const unavailable = await observation.read();
+    assert.equal(unavailable.schema, 'onoes-relay-local-worker/v1');
+    assert.equal(unavailable.configured, true);
+    assert.equal(unavailable.available, false);
+    assert.equal(unavailable.workerLiveness, 'UNKNOWN');
+    assert.equal(calls.length, 0); // still zero executes while metadata is missing
+
+    // Restore the EXACT original metadata bytes, then an explicit read returns a fresh
+    // valid DTO with exactly one execute.
+    await writeFile(files.taskPath, originalTaskBytes);
+    await writeFile(files.runtimePath, originalRuntimeBytes);
+    const fresh = await observe();
+    assert.deepEqual(fresh, syntheticDto());
+    assert.equal(calls.length, 1); // one execute per explicit read — no caching
+
+    // Metadata restored but a CODE pin mutated: observe still refuses BEFORE exec.
+    await writeFile(files.pythonPath, 'CODE-PIN-MUTATED');
+    await rejectsGeneric(observe());
+    assert.equal(calls.length, 1); // refusal happened before any execute
+    await writeFile(files.pythonPath, contents.pythonPath); // restore the code pin
+
+    // And with the code pin restored, reads work again.
+    await observe();
+    assert.equal(calls.length, 2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('missing or changed executable/entry code pin still refuses factory even when metadata is missing', async () => {
+  const { dir, files, binding } = await createFixture();
+  try {
+    const { execute } = makeStubExec({ stdout: JSON.stringify(syntheticDto()) });
+
+    // Drop both optional report-metadata files: startup isolation must NOT weaken code checks.
+    await rm(files.taskPath, { force: true });
+    await rm(files.runtimePath, { force: true });
+
+    // Missing executable file.
+    await rejectsGeneric(
+      createPinnedLocalWorkerStatus({ ...binding, pythonPath: join(dir, 'no-python.bin') }, { execute }),
+    );
+    // Missing entry file.
+    await rejectsGeneric(
+      createPinnedLocalWorkerStatus({ ...binding, entryPath: join(dir, 'no-entry.py') }, { execute }),
+    );
+    // Changed executable content vs pinned digest.
+    await writeFile(files.pythonPath, 'CHANGED-CODE-BYTES');
+    await rejectsGeneric(createPinnedLocalWorkerStatus(binding, { execute }));
+    await writeFile(files.pythonPath, 'PINNED-PYTHON-ONE'); // restore
+
+    // Changed entry content vs pinned digest.
+    await writeFile(files.entryPath, 'CHANGED-ENTRY-BYTES');
+    await rejectsGeneric(createPinnedLocalWorkerStatus(binding, { execute }));
+    await writeFile(files.entryPath, 'PINNED-ENTRY-TWO'); // restore
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

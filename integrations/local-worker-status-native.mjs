@@ -1,6 +1,9 @@
 // Pinned, read-only native status callback adapter for the local worker.
-// Trusted OWNER-only binding. Verifies 4 pinned regular files (lstat + SHA-256 + realpath)
-// on factory creation and before EVERY observe, then invokes the FIXED status CLI once.
+// Trusted OWNER-only binding. Verifies the 2 CODE pins (executable + entry: lstat +
+// SHA-256 + realpath) on factory creation, and ALL 4 pinned regular files before EVERY
+// explicit observe, then invokes the FIXED status CLI once. Optional saved-report
+// metadata (task/runtime) is never read, stat'ed or resolved at construction, so
+// missing/changed metadata cannot block startup; it is refused at the next explicit read.
 // No launcher/runtime activation, no polling, caching, retries, default selection or
 // mutable task pointer. Node builtins only. DTO validation belongs to the existing
 // observation core (lib/local-worker-observation.mjs) — not duplicated here.
@@ -148,6 +151,8 @@ async function verifyPinnedFile(pathValue, expectedSha256) {
 }
 
 async function verifyAllPinned(snapshot) {
+  // All 4 pins — the 2 code pins plus the optional task/runtime report-metadata pins —
+  // verified as canonical regular files with exact digests before every explicit read.
   await verifyPinnedFile(snapshot.pythonPath, snapshot.pythonSha256);
   await verifyPinnedFile(snapshot.entryPath, snapshot.entrySha256);
   await verifyPinnedFile(snapshot.taskPath, snapshot.taskSha256);
@@ -196,8 +201,12 @@ export async function createPinnedLocalWorkerStatus(binding, { execute = default
     runtimeSha256: String(binding.runtimeSha256),
   });
 
-  // Creation-time verification: zero subprocesses here — filesystem checks only.
-  await verifyAllPinned(snapshot);
+  // Creation-time verification: code pins only (executable + entry) — zero subprocesses,
+  // filesystem checks only. Optional task/runtime report metadata is deliberately NOT
+  // read, stat'ed or resolved here: missing/changed/redirected metadata must not prevent
+  // startup. The unchanged verifyAllPinned(snapshot) below refuses it before every read.
+  await verifyPinnedFile(snapshot.pythonPath, snapshot.pythonSha256);
+  await verifyPinnedFile(snapshot.entryPath, snapshot.entrySha256);
 
   const command = snapshot.pythonPath;
   const args = Object.freeze([
@@ -223,7 +232,8 @@ export async function createPinnedLocalWorkerStatus(binding, { execute = default
       throw new Error(GENERIC_ERROR);
     }
 
-    // Recheck every pin before each explicit read; a cancelled verification cannot execute.
+    // Recheck ALL 4 pins (code + optional report metadata) before each explicit read;
+    // a cancelled verification cannot execute.
     await verifyAllPinned(snapshot);
 
     if (signal && signal.aborted) {
