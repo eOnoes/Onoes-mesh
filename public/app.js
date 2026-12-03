@@ -237,6 +237,55 @@ function message(text, error = false) {
 }
 class SessionAuthorizationError extends Error {}
 
+// One in-flight authenticated health probe per exact demo OBJECT and generation;
+// a completed probe is never cached, so a later read failure re-verifies freshly.
+let readHealthFlight = null;
+// Read-only GET/POST-history whitelist. Health itself, /api/tasks and every
+// message/write/approve route keep the original transport-failure behavior.
+const READ_UNAVAILABLE_ROUTES = [
+  /^\/api\/relay\/native\/api\/agents$/,
+  /^\/relay\/api\/agents\/[^/]+\/sessions$/,
+  /^\/relay\/api\/agents\/[^/]+\/sessions\/[^/]+\/messages(\?.*)?$/,
+  /^\/api\/relay\/codex\/status$/,
+  /^\/api\/inference\/status$/,
+  /^\/api\/inference-observation$/,
+  /^\/api\/node-probes$/,
+  /^\/api\/service-connections$/,
+  /^\/api\/worker-activity$/,
+];
+function isReadUnavailableCandidate(route, options) {
+  const method = (options?.method ?? 'GET').toUpperCase();
+  if (method === 'GET') return READ_UNAVAILABLE_ROUTES.some(pattern => pattern.test(route));
+  // Codex history and catalog are read-only POST endpoints; neither body is replayed.
+  return method === 'POST' && (route === '/api/relay/codex/history' || route === '/api/relay/codex/catalog');
+}
+async function verifyMeshHealthForRead(requestDemo, requestGeneration) {
+  // Never probe for a stale original request or an unfit context: admitted,
+  // visible, online and not workspace-locked are all required.
+  if (!admitted || lifecycleSuspended || workspaceLocked || !navigator.onLine || !proofAvailable()) return false;
+  if (requestGeneration !== generation || requestDemo !== demo) return false;
+  const key = { demo: requestDemo, generation: requestGeneration };
+  const inflight = readHealthFlight;
+  if (inflight && inflight.key.demo === requestDemo && inflight.key.generation === requestGeneration) return inflight.promise;
+  const promise = (async () => {
+    if (requestGeneration !== generation || requestDemo !== demo || !proofAvailable()) return false;
+    // Same api() path: same 2500ms bound, credentials and proof. The health
+    // route is outside the whitelist, so this can never recurse into a probe.
+    await api('/api/health');
+    // Fresh authority only: every eligibility rule is rechecked after the await,
+    // so a completion landing after the context changed never acts on a
+    // replacement. Context equality is checked BEFORE proofAvailable, because
+    // proofAvailable itself can clear; a stale completion must never clear.
+    return admitted && !lifecycleSuspended && !workspaceLocked && navigator.onLine &&
+      requestDemo === demo && requestGeneration === generation && proofAvailable();
+  })();
+  readHealthFlight = { key, promise };
+  try { return await promise; } finally {
+    // Clear the holder only when it is still this exact flight.
+    if (readHealthFlight && readHealthFlight.key === key) readHealthFlight = null;
+  }
+}
+
 async function api(route, options = {}) {
   const bootstrap = route === '/api/trial-session/bootstrap';
   const admission = bootstrap || route === '/api/trial-session/recovery-challenge' || route === '/api/trial-session/recovery-complete';
@@ -322,7 +371,20 @@ async function api(route, options = {}) {
       checkRequest();
       throw new Error('Machine check timed out. Tap Check machine status to try again.');
     }
-    if (e.name === 'AbortError' || e instanceof TypeError) { if (sameRequest()) clearPrivate('Local app unreachable. Private data cleared; reconnect and start a local task session.'); throw new Error('Local app unreachable or observation timed out.'); }
+    if (e.name === 'AbortError' || e instanceof TypeError) {
+      // An observed local read timeout is not proof that admission ended. Only an
+      // eligible read with a fresh authenticated same-session health check avoids
+      // the global clear; nothing is ever replayed.
+      if (isReadUnavailableCandidate(route, options) && sameRequest() && !lifecycleSuspended && navigator.onLine && !workspaceLocked && currentDemo(requestDemo, requestGeneration)) {
+        let healthy = false;
+        try { healthy = await verifyMeshHealthForRead(requestDemo, requestGeneration); } catch { healthy = false; }
+        if (healthy && sameRequest() && currentDemo(requestDemo, requestGeneration)) {
+          throw new Error('Read unavailable. The Mesh is reachable but this read timed out locally; the data may be stale — use Refresh.');
+        }
+      }
+      if (sameRequest()) clearPrivate('Local app unreachable. Private data cleared; reconnect and start a local task session.');
+      throw new Error('Local app unreachable or observation timed out.');
+    }
     throw e;
   } finally { clearTimeout(timer); }
 }
