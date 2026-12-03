@@ -30,7 +30,11 @@ Opening or refreshing never submits a message. Basic Echo send, reply, history a
 3. Type your message and deliberately press **Send** once.
 4. Your message and Cyony's reply appear separately; reopen or reload to read saved history.
 
-Eddie confirmed that Cyony replied and the reply stayed after closing and reloading. No repeat connection test is needed. Cyony's private Mind home is not connected yet.
+Eddie confirmed that Cyony replied and the reply stayed after closing and reloading. No repeat connection test is needed. Cyony is connected to its own private Mind home and can read the deliberately shared Mesh project context read-only.
+
+## Deep
+
+Deep is enrolled in Mind with its own private home and can read the shared project context. An approved read-only check had Deep report the shared Nims handoff's author, revision and next action correctly, and its reply saved. This section describes that existing capability only — no new Deep message, trial or access change is requested here, and this guide does not add any Deep feature.
 
 ## Native Nims project chats
 
@@ -50,11 +54,11 @@ The native Nims connection is installed in the live Relay app (port 8453). Brows
 2. Press **Check memory connection**.
 3. Type a search, then press **Read matching memories**.
 
-An empty result means no match in permitted scopes — not proof data was deleted. Shared project context is deliberately saved; full Relay/Telegram transcripts are not automatically merged. Each enrolled agent has its own private home; this guide doesn't grant broader access or claim every agent is enrolled.
+Private versus shared memory: each enrolled agent keeps its own private memory home — that content is separate and not visible to other agents by default. The shared project context is a deliberately saved layer that agents read within their own permissions. Relay and Telegram chats stay separate; nothing merges raw chat transcripts automatically. This guide doesn't grant broader access or claim every agent is enrolled.
 
 ## Handoff Between Agents
 
-You can ask Echo to read Nims's current shared handoff from Mind and report its author, revision and next action. A later update does not prove Echo already read it. The Nims→Mind→Echo read path already passed an actual bounded check.
+You can ask Echo to read Nims's current shared handoff from Mind and report its author, revision and next action. The handoff keeps being updated; publication of a newer revision is not proof an agent has already read it — ask the agent, or check the current approved record. The Nims→Mind→Echo read path already passed an actual bounded check.
 
 ## If Something Seems Stuck
 
