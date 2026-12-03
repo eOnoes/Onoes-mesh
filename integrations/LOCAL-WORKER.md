@@ -14,8 +14,11 @@
    ```
 
 4. Run the task deliberately, with the same arguments and `run` in place of
-   `preview`. The first attempt has a 12-tool/180-second ceiling; an optional
-   pre-admitted repair (`repairs: 1`) adds one 8-tool/120-second attempt.
+   `preview`. The first attempt has a 24-tool/180-second ceiling; an optional
+   pre-admitted repair (`repairs: 1`) adds one 16-tool/120-second attempt.
+   Preview only validates the pins, the task contract and a fresh slot: it
+   makes no model calls and creates no evidence, so it does not reserve a run;
+   `run` can still be refused later if circumstances change.
 5. Inspect the evidence: the staged workspace, `review.patch` and `RESULT.json`.
    Passing fixed checks yield `READY_FOR_REVIEW`, never an applied change.
 6. Review the diff and run appropriate functional tests yourself, then decide
@@ -43,9 +46,16 @@ context-file changes are rejected for review; observed unadmitted file calls
 also stop the attempt. This audit supplements the existing DSH boundary and is
 not a claim that an external observer can prevent every tool call in advance.
 
-The first attempt has a 12-tool/180-second ceiling. One focused repair may be
-admitted in advance (`repairs: 1`), limited to 8 tools/120 seconds. A guard stop,
+The first attempt has a 24-tool/180-second ceiling. One focused repair may be
+admitted in advance (`repairs: 1`), limited to 16 tools/120 seconds; at most
+one repair, never a third attempt. A guard stop,
 permission failure, uncertain actor or changed source is held without a repair.
+An optional reviewed per-task `tool_budget` object may raise the ceilings:
+`initial` is an integer from 24 to 72, `repair` an integer from 16 to 48, and
+`review` a nonempty recorded review string of at most 600 characters. The
+supervisor decides it prospectively in the task contract, outside the
+worker-editable source; it is never a model or automatic extension and never
+retroactive.
 There is one worker lease per run root. Existing leases and task IDs are never
 replayed or automatically declared stale; review original evidence first.
 

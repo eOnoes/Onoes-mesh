@@ -148,6 +148,78 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual((self.runs / 'sample-task/RESULT.json').read_bytes(), original)
         self.assertFalse((self.runs / 'WORKER.lock').exists())
 
+    def fixture_snapshot(self):
+        """Byte-exact regular-file contents plus directory paths; no atime/mtime."""
+        files, folders = {}, set()
+        for p in sorted(self.root.rglob('*')):
+            rel = p.relative_to(self.root).as_posix()
+            if p.is_dir():
+                folders.add(rel)
+            elif p.is_file():
+                files[rel] = p.read_bytes()
+        return dict(files=files, folders=folders)
+
+    def cli_preview(self, expected_sha):
+        return subprocess.run([sys.executable, '-I', '-B', str(source), 'preview', '--task', str(self.tp),
+                               '--runtime', str(self.rp), '--runtime-sha256', expected_sha],
+                              capture_output=True, text=True, timeout=10,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+    def assert_fixture_unchanged(self, snapshot):
+        after = self.fixture_snapshot()
+        self.assertEqual(set(after['files']), set(snapshot['files']))
+        for name in sorted(snapshot['files']):
+            self.assertEqual(after['files'][name], snapshot['files'][name], msg='Fixture file changed: ' + name)
+        self.assertEqual(after['folders'], snapshot['folders'])
+
+    def test_cli_preview_readiness_creates_nothing_for_zero_and_one_repairs(self):
+        for repairs in (0, 1):
+            with self.subTest(repairs=repairs):
+                self.task['repairs'] = repairs
+                expected = self.prepare()
+                snapshot = self.fixture_snapshot()
+                for call in (1, 2):
+                    result = self.cli_preview(expected)
+                    self.assertEqual(result.returncode, 0, msg='preview call %d output: %r' % (call, result.stdout + result.stderr))
+                    payload = json.loads(result.stdout)
+                    self.assertEqual(payload['status'], 'PREVIEW_READY')
+                    self.assertEqual(payload['taskId'], 'sample-task')
+                    self.assertEqual(payload['files'], self.task['allowed_files'])
+                    self.assertIs(payload['createsNothing'], True)
+                    self.assertEqual(payload['modelTasks'], 0)
+                    self.assertIs(payload['sourceApplied'], False)
+                    self.assertEqual(payload['maxAttempts'], 1 + repairs)
+                    self.assert_fixture_unchanged(snapshot)
+
+    def test_cli_preview_holds_existing_lease_without_release_retry_or_new_files(self):
+        self.prepare()
+        lease = self.runs / 'WORKER.lock'
+        lease.write_bytes(b'Synthetic existing lease; never release it.')
+        snapshot = self.fixture_snapshot()
+        result = self.cli_preview(w.sha(self.rp.read_bytes()))
+        self.assertEqual(result.returncode, 3)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload['status'], 'HELD')
+        self.assertIs(payload['automaticRetry'], False)
+        self.assertIn('lease exists', payload['reason'])
+        self.assert_fixture_unchanged(snapshot)
+        self.assertEqual(lease.read_bytes(), b'Synthetic existing lease; never release it.')
+        self.assertFalse((self.runs / 'sample-task').exists())
+
+    def test_cli_preview_mismatched_runtime_sha_holds_without_touching_fixture(self):
+        self.prepare()
+        snapshot = self.fixture_snapshot()
+        wrong = hashlib.sha256(b'Known different expected runtime hash.').hexdigest()
+        self.assertEqual(len(wrong), 64)
+        result = self.cli_preview(wrong)
+        self.assertEqual(result.returncode, 3)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload['status'], 'HELD')
+        self.assertIs(payload['automaticRetry'], False)
+        self.assertIn('Runtime configuration changed', payload['reason'])
+        self.assertEqual(self.rp.read_bytes(), json.dumps(self.runtime).encode('utf-8'))
+        self.assert_fixture_unchanged(snapshot)
+
     def test_stale_lease_is_not_inferred_safe_to_remove(self):
         (self.runs / 'WORKER.lock').write_bytes(b'Unknown original actor')
         with self.assertRaisesRegex(w.WorkerHeld, 'lease exists'):
