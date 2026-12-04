@@ -42,6 +42,18 @@ Verified on the current deployment:
   response. This proves that bounded task; other conversations/devices remain
   unverified. Enrollment targets the Relay a2a profile, not every Deep interface.
 
+### Shared handoff library — source candidate
+
+The shared handoff library supports loading, paging, and filtering deliberately shared handoffs. The `test:mind-catalog-bound` script verifies its read path through real `BoundRecallLedger`/`RecallServer` on a fresh disposable ledger admitted via Mesh; UI filtering is covered by the separate library tests. It verifies separate document/record revisions and provenance, private-scope exclusion, read-only digest, corrections, purged-state filtering, revocation, and owned cleanup. This is a **source candidate** — not a live runtime activation. It does not open an installed ledger, change live credentials, or qualify physical erasure, owner phone acceptance, or production concurrency. The test requires explicit environment setup and is **not** run by the default unit-test suite:
+
+```powershell
+$env:MESH_CATALOG_MIND_SOURCE = '<reviewed absolute Mind source checkout>'
+$env:MESH_CATALOG_TEST_PYTHON = '<absolute Python executable>'
+npm run test:mind-catalog-bound
+```
+
+The placeholders above are not real paths to execute. The Mind checkout must include the reviewed catalog implementation and its existing `tests/test_handoff_catalog_http.py` fixture.
+
 Mind is the canonical ledger, not a second copy of each channel's conversation
 database. Relay and Telegram retain separate conversations. Deliberately saved
 private facts and admitted shared project context can cross those conversations
