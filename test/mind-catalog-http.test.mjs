@@ -8,6 +8,7 @@ const scope='project/onoes-mind/shared',schema='onoes-mind-handoff-catalog/v1';
 const headersFor=async app=>{const r=await fetch(app.url+'/api/trial-session/bootstrap',{method:'POST',headers:{Origin:app.url,'Content-Type':'application/json'},body:'{}'});assert.equal(r.status,201);const body=await r.json();return {Origin:app.url,'Content-Type':'application/json',Cookie:r.headers.get('set-cookie').split(';')[0],'X-Trial-CSRF':body.csrfToken};};
 
 test('admitted Mesh catalog route preserves session, CSRF, scope and read-only boundaries',async t=>{
+ const previousStandalone=process.env.MESH_STANDALONE;process.env.MESH_STANDALONE='1';
  const dataRoot=path.resolve('data');await mkdir(dataRoot,{recursive:true});
  const folder=await mkdtemp(path.join(dataRoot,'catalog-http-'));
  const owned=[folder,folder+'-native',folder+'-disabled'];
@@ -46,6 +47,7 @@ test('admitted Mesh catalog route preserves session, CSRF, scope and read-only b
   await t.test('unconfigured reader reports unavailable without network',async()=>{disabled=await startApp({dataDir:dataDir(2),relayEnabled:false});const h=await headersFor(disabled),before=calls;const r=await fetch(disabled.url+'/api/mind/handoffs',{method:'POST',headers:h,body:JSON.stringify({limit:1,after:null})});assert.equal(r.status,503);assert.equal(calls,before);});
  }finally{
   await app?.close();await disabled?.close();upstream.closeAllConnections();await new Promise(resolve=>upstream.close(resolve));
+  if(previousStandalone===undefined)delete process.env.MESH_STANDALONE;else process.env.MESH_STANDALONE=previousStandalone;
   for(const item of owned){const resolved=path.resolve(item);assert.equal(path.dirname(resolved),dataRoot);assert.ok(path.basename(resolved).startsWith('catalog-http-'));await rm(resolved,{recursive:true,force:true});}
  }
 });

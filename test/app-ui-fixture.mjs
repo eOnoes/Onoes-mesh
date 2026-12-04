@@ -3,6 +3,8 @@ import {readFile} from 'node:fs/promises';
 const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
 const agentSource = await readFile(new URL('../public/agent-workspace.mjs', import.meta.url), 'utf8');
 const mindSource = await readFile(new URL('../public/mind-workspace.mjs', import.meta.url), 'utf8');
+const handoffSummarySource = await readFile(new URL('../public/mind-handoff-summary.mjs', import.meta.url), 'utf8');
+const handoffLibrarySource = await readFile(new URL('../public/mind-handoff-library.mjs', import.meta.url), 'utf8');
 const relayCoreSource = await readFile(new URL('../public/relay-conversation.mjs', import.meta.url), 'utf8');
 const sessionEntrySource = await readFile(new URL('../public/session-entry.mjs', import.meta.url), 'utf8');
 const relayChatSource = await readFile(new URL('../public/chat.mjs', import.meta.url), 'utf8');
@@ -13,6 +15,8 @@ class Element {
   get firstChild() { return this.children[0]; }
   setAttribute(k, v) { this.attrs[k] = v; } getAttribute(k) { return this.attrs[k]; }
   addEventListener(k, f) { this.events[k] = f; } append(...els) { this.children.push(...els); }
+  appendChild(el) { this.children.push(el); return el; }
+  removeChild(el) { this.children.splice(this.children.indexOf(el), 1); return el; }
   replaceChildren(...els) { this.children = els; } reset() {} focus() {}
   showModal(){this.open=true;} close(){this.open=false;this.events.close?.();}
   querySelectorAll() { return []; }
@@ -27,7 +31,7 @@ function mockUI({ stored, responder, locked=false, hash='', DateImpl=Date, Broad
   if(locked)storage.set('mesh.workspace.locked.v1','1');
   const requests = []; const events = {}; const intervals = [];
   const context = vm.createContext({createNimsChatReader:()=>({setAvailable(){},clear(){}}),requestAnimationFrame:()=>{},MutationObserver:class{observe(){}},crypto:globalThis.crypto,TextEncoder,Event,document: { getElementById: id => ['chat-grip','chat-seek','chat-jump'].includes(id)?null:ids.get(id), createElement: () => new Element(),createDocumentFragment:()=>new Element(), querySelectorAll: s => s === '[role=tab]' ? tabs : s.startsWith('form ') ? forms : groups.get(s) ?? [] }, navigator: { onLine: true }, window: { location:{hash}, addEventListener: (e, f) => { events[e] = f; }, dispatchEvent: e => { events[e.type]?.(e); return true; } }, sessionStorage: { getItem: k => storage.get(k)??null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) }, AbortController, crypto, BroadcastChannel:BroadcastChannelImpl, setTimeout, clearTimeout, setInterval: f => { intervals.push(f); }, Date:DateImpl, fetch: async (route, options) => { requests.push({ route, options }); return responder ? responder(route, options) : response(200, {}); } });
-  const modules=[sessionEntrySource,agentSource,mindSource,relayCoreSource,relayProgressSource,relayChatSource,source].map(s=>s.replace(/^import .*;\r?$/gm,'').replace(/^export /gm,''));
+  const modules=[sessionEntrySource,agentSource,handoffSummarySource,handoffLibrarySource,mindSource,relayCoreSource,relayProgressSource,relayChatSource,source].map(s=>s.replace(/^import .*;\r?$/gm,'').replace(/^export /gm,''));
   vm.runInContext(modules.join('\n'), context);
   return { ids, forms, tabs, storage, requests, events, intervals, context };
 }

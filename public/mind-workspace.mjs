@@ -1,3 +1,4 @@
+import {createHandoffLibrary} from './mind-handoff-library.mjs';
 // Deliberate retrieval from the existing admitted Workroom store. No second memory store.
 export function taskContext(task) {
   if (!task || typeof task.id !== 'string' || typeof task.title !== 'string' ||
@@ -32,6 +33,7 @@ export function createMindWorkspace({root, request, openTask, doc = globalThis.d
   root.replaceChildren();
   const recall=createMindRecallView({root,request,doc});
   root.append(saved);
+  const library = createHandoffLibrary({root, request, doc});
   function controls() {
     select.disabled = !available || !tasks?.length || reading;
     read.disabled = !available || !select.value || reading;
@@ -80,8 +82,8 @@ export function createMindWorkspace({root, request, openTask, doc = globalThis.d
       for (const task of tasks || []) { const option = node('option',task.title); option.value = task.id; select.append(option); }
       select.value = ''; reset(tasks ? (tasks.length ? 'Select a task. Only that record will be retrieved.' : 'No saved Workroom tasks.') : 'Saved task list unavailable. Reconnect and refresh app status.');
     },
-    setAvailable(value) { recall.setAvailable(value); available = Boolean(value); if (!available) reset('Connect to read a selected saved task.'); else controls(); },
-    clear() { recall.setAvailable(false); available = false; tasks = undefined; select.replaceChildren(); select.value = ''; reset('Private task context cleared. Reconnect to choose a saved task.'); }
+    setAvailable(value) { recall.setAvailable(value); library.setAvailable(value); available = Boolean(value); if (!available) reset('Connect to read a selected saved task.'); else controls(); },
+    clear() { recall.setAvailable(false); library.clear(); available = false; tasks = undefined; select.replaceChildren(); select.value = ''; reset('Private task context cleared. Reconnect to choose a saved task.'); }
   };
 }
 

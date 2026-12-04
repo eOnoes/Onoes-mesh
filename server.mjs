@@ -55,6 +55,8 @@ const staticFiles = new Map([['/', ['public/index.html', 'text/html']], ['/app.j
 staticFiles.set('/workroom.mjs', ['public/workroom.mjs', 'text/javascript']);
 staticFiles.set('/agent-workspace.mjs', ['public/agent-workspace.mjs', 'text/javascript']);
 staticFiles.set('/mind-workspace.mjs', ['public/mind-workspace.mjs', 'text/javascript']);
+staticFiles.set('/mind-handoff-library.mjs', ['public/mind-handoff-library.mjs', 'text/javascript']);
+staticFiles.set('/mind-handoff-summary.mjs', ['public/mind-handoff-summary.mjs', 'text/javascript']);
 staticFiles.set('/nims-send-state.mjs', ['public/nims-send-state.mjs', 'text/javascript']);
 staticFiles.set('/nims-chat.mjs', ['public/nims-chat.mjs', 'text/javascript']);
 staticFiles.set('/nims-chat-state.mjs', ['public/nims-chat-state.mjs', 'text/javascript']);

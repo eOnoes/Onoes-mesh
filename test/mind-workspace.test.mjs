@@ -7,6 +7,9 @@ import {readFile} from 'node:fs/promises';
 
 class Element {
   children=[]; events={}; style={}; value=''; hidden=false; disabled=false; textContent=''; tag='';
+  classList={add() {}};
+  appendChild(node) {this.children.push(node);return node;}
+  removeChild(node) {this.children.splice(this.children.indexOf(node),1);return node;}
   attributes={}; setAttribute(name,value) {this.attributes[name]=value;} removeAttribute(name) {delete this.attributes[name];}
   addEventListener(name,fn) {this.events[name]=fn;}
   append(...nodes) {this.children.push(...nodes);}

@@ -1,0 +1,337 @@
+import { handoffSummary } from './mind-handoff-summary.mjs';
+
+export function createHandoffLibrary({ root, request, doc = globalThis.document }) {
+  if (!root) {
+    return { setAvailable() {}, clear() {} };
+  }
+
+  const MAX_ROWS = 160;
+  const PAGE_SIZE = 8;
+  const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,255}$/;
+
+  let available = false;
+  let busy = false;
+  let epoch = 0;
+  let cursor = null;
+  let loadedSummaries = [];
+  let rawCount = 0;
+  let rawIds = new Set();
+  let malformedCount = 0;
+
+  const section = doc.createElement('section');
+  section.classList.add('box', 'section-gap');
+
+  const heading = doc.createElement('h2');
+  heading.textContent = 'Shared handoff library';
+  section.appendChild(heading);
+
+  const description = doc.createElement('p');
+  description.textContent = 'Deliberately shared handoffs only. Agent-private memory is excluded.';
+  section.appendChild(description);
+
+  const statusP = doc.createElement('p');
+  statusP.setAttribute('role', 'status');
+  statusP.textContent = 'Connect to browse shared handoffs.';
+  section.appendChild(statusP);
+
+  const loadBtn = doc.createElement('button');
+  loadBtn.type = 'button';
+  loadBtn.textContent = 'Load shared handoffs';
+  loadBtn.disabled = true;
+  section.appendChild(loadBtn);
+
+  const searchLabel = doc.createElement('label');
+  searchLabel.textContent = 'Filter loaded handoffs';
+  const searchInput = doc.createElement('input');
+  searchInput.type = 'search';
+  searchInput.placeholder = 'Author, project or next action';
+  searchInput.disabled = true;
+  searchLabel.appendChild(searchInput);
+  section.appendChild(searchLabel);
+
+  const list = doc.createElement('ul');
+  section.appendChild(list);
+
+  const moreBtn = doc.createElement('button');
+  moreBtn.type = 'button';
+  moreBtn.textContent = 'Load more handoffs';
+  moreBtn.disabled = true;
+  moreBtn.hidden = true;
+  section.appendChild(moreBtn);
+
+  const detail = doc.createElement('article');
+  detail.hidden = true;
+  section.appendChild(detail);
+
+  root.appendChild(section);
+
+  function setStatus(text) {
+    statusP.textContent = text;
+  }
+
+  function syncControls() {
+    const disabled = !available || busy;
+    loadBtn.disabled = disabled;
+    searchInput.disabled = !available || busy;
+    moreBtn.disabled = disabled;
+    moreBtn.hidden = !available || busy || !cursor || rawCount >= MAX_ROWS;
+  }
+
+  function clearState() {
+    epoch++;
+    cursor = null;
+    loadedSummaries = [];
+    rawCount = 0;
+    rawIds = new Set();
+    malformedCount = 0;
+    busy = false;
+    replaceChildren(detail);
+    detail.hidden = true;
+    renderList('');
+    searchInput.value = '';
+  }
+
+  function replaceChildren(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function renderList(filter) {
+    replaceChildren(list);
+    const lower = filter.toLowerCase();
+    const filtered = lower
+      ? loadedSummaries.filter(s =>
+          (s.author && s.author.toLowerCase().includes(lower)) ||
+          (s.projectId && s.projectId.toLowerCase().includes(lower)) ||
+          (s.nextAction && s.nextAction.toLowerCase().includes(lower)) ||
+          (s.handoffId && s.handoffId.toLowerCase().includes(lower)))
+      : loadedSummaries;
+
+    if (filtered.length === 0 && loadedSummaries.length > 0) {
+      const li = doc.createElement('li');
+      li.textContent = 'No matching loaded handoffs.';
+      list.appendChild(li);
+      return;
+    }
+
+    for (const summary of filtered) {
+      const li = doc.createElement('li');
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.textContent = summary.author + ' \u00b7 ' + summary.projectId + ' \u00b7 revision ' + summary.documentRevision;
+      btn.addEventListener('click', () => openDetail(summary));
+      li.appendChild(btn);
+      list.appendChild(li);
+    }
+  }
+
+  function openDetail(summary) {
+    replaceChildren(detail);
+    detail.hidden = false;
+
+    const h3 = doc.createElement('h3');
+    h3.textContent = summary.handoffId;
+    detail.appendChild(h3);
+
+    function addPara(label, value) {
+      const p = doc.createElement('p');
+      p.textContent = label + ': ' + (value || 'Not recorded');
+      detail.appendChild(p);
+    }
+
+    addPara('Author', summary.author);
+    addPara('Project', summary.projectId);
+    addPara('Document revision', summary.documentRevision);
+    addPara('Record revision', summary.recordRevision);
+    addPara('Updated at', summary.updatedAt);
+
+    const naHeading = doc.createElement('h4');
+    naHeading.textContent = 'Next action';
+    detail.appendChild(naHeading);
+    const naP = doc.createElement('p');
+    naP.textContent = summary.nextAction || 'Not recorded';
+    naP.style.whiteSpace = 'pre-wrap';
+    naP.style.overflowWrap = 'anywhere';
+    detail.appendChild(naP);
+
+    const provHeading = doc.createElement('h4');
+    provHeading.textContent = 'Provenance';
+    detail.appendChild(provHeading);
+    if (Array.isArray(summary.provenance)) {
+      for (const prov of summary.provenance) {
+        const p = doc.createElement('p');
+        p.textContent = (prov.type || '') + ' / ' + (prov.ref || '') + ' / ' + (prov.content_hash || '');
+        p.style.whiteSpace = 'pre-wrap';
+        p.style.overflowWrap = 'anywhere';
+        detail.appendChild(p);
+      }
+    }
+
+    const note = doc.createElement('p');
+    note.textContent = 'Snapshot only; use Load to check for updates.';
+    detail.appendChild(note);
+  }
+
+  function validateEnvelope(data) {
+    if (!data || typeof data !== 'object') return null;
+    if (data.schema !== 'onoes-mind-handoff-catalog/v1') return null;
+    if (data.source !== 'canonical_ledger') return null;
+    if (!Array.isArray(data.records)) return null;
+    if (typeof data.observedAt !== 'string' || data.observedAt.length === 0) return null;
+    if (!Number.isFinite(Date.parse(data.observedAt))) return null;
+    if (!('next_cursor' in data)) return null;
+    return data;
+  }
+
+  function validateRawId(id) {
+    return typeof id === 'string' && ID_RE.test(id);
+  }
+
+  async function doLoad(afterCursor) {
+    if (!available || busy) return;
+    if (rawCount >= MAX_ROWS && afterCursor !== null) return;
+    busy = true;
+
+    if (!afterCursor) {
+      clearState();
+    }
+
+    const myEpoch = ++epoch;
+    busy = true;
+    setStatus('Loading\u2026');
+    syncControls();
+
+    const limit = Math.min(PAGE_SIZE, MAX_ROWS - rawCount);
+    const body = JSON.stringify({ limit, after: afterCursor || null });
+
+    try {
+      const data = await request('/api/mind/handoffs', { method: 'POST', body });
+      if (myEpoch !== epoch || !available) return;
+
+      const envelope = validateEnvelope(data);
+      if (!envelope) {
+        throw new Error('invalid envelope');
+      }
+
+      const records = envelope.records;
+      const observedAt = envelope.observedAt;
+      const nextCursor = envelope.next_cursor;
+
+      if (records.length > limit) {
+        throw new Error('records exceed requested limit');
+      }
+
+      if (records.length > 0) {
+        if (nextCursor !== null && nextCursor !== records[records.length - 1].record_id) {
+          throw new Error('next_cursor mismatch');
+        }
+      } else {
+        if (nextCursor !== null) {
+          throw new Error('next_cursor on empty page');
+        }
+      }
+
+      let prevRawId = null;
+      for (let i = 0; i < records.length; i++) {
+        const raw = records[i];
+        if (!raw || typeof raw !== 'object') {
+          throw new Error('null or non-object raw record');
+        }
+        const rawId = raw.record_id;
+        if (!validateRawId(rawId)) {
+          throw new Error('invalid record_id');
+        }
+        if (/\s/.test(rawId)) {
+          throw new Error('whitespace in record_id');
+        }
+        if (afterCursor && rawId <= afterCursor) {
+          throw new Error('record_id not greater than after cursor');
+        }
+        if (prevRawId !== null && rawId <= prevRawId) {
+          throw new Error('record_ids not strictly increasing');
+        }
+        if (rawIds.has(rawId)) {
+          throw new Error('duplicate record_id');
+        }
+        prevRawId = rawId;
+      }
+
+      for (let i = 0; i < records.length; i++) {
+        const raw = records[i];
+        const rawId = raw.record_id;
+        rawCount++;
+        rawIds.add(rawId);
+
+        const summary = handoffSummary(raw);
+        if (summary === null) {
+          malformedCount++;
+          continue;
+        }
+
+        summary.id = rawId;
+        loadedSummaries.push(summary);
+      }
+
+      cursor = nextCursor;
+
+      busy = false;
+      if (myEpoch === epoch && available) syncControls();
+
+      let statusText = 'Snapshot read: ' + observedAt + '. ' + loadedSummaries.length + ' valid summar' + (loadedSummaries.length !== 1 ? 'ies' : 'y') + '.';
+      if (malformedCount > 0) {
+        statusText += ' ' + malformedCount + ' malformed record' + (malformedCount !== 1 ? 's' : '') + ' omitted.';
+      }
+      if (loadedSummaries.length === 0 && malformedCount === 0) {
+        statusText = 'No shared handoffs found.';
+      }
+      if (rawCount >= MAX_ROWS) {
+        statusText = '160 raw records loaded; limit reached.';
+      }
+      setStatus(statusText);
+      renderList(searchInput.value);
+
+    } catch (_e) {
+      if (myEpoch !== epoch || !available) return;
+      busy = false;
+      if (myEpoch === epoch && available) syncControls();
+      if (afterCursor) {
+        setStatus('Earlier snapshot retained; more handoffs unavailable.');
+      } else {
+        clearState();
+        const myEpoch2 = ++epoch;
+        setStatus('Handoff library unavailable. Try Load again when connected.');
+      }
+    }
+  }
+
+  loadBtn.addEventListener('click', () => doLoad(null));
+  moreBtn.addEventListener('click', () => doLoad(cursor));
+
+  searchInput.addEventListener('input', () => {
+    renderList(searchInput.value);
+  });
+
+  function setAvailable(val) {
+    if (val) {
+      available = true;
+      if (loadedSummaries.length === 0) {
+        setStatus('Load handoffs to read a current snapshot.');
+      }
+    } else {
+      available = false;
+      clearState();
+      setStatus('Connect to browse shared handoffs.');
+    }
+    syncControls();
+  }
+
+  function clear() {
+    available = false;
+    clearState();
+    setStatus('Connect to browse shared handoffs.');
+    syncControls();
+  }
+
+  syncControls();
+
+  return { setAvailable, clear };
+}
