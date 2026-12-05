@@ -1,5 +1,28 @@
 # Inactive Mind checkpoint-recovery candidate
 
+## Exact-generation memory phase component
+
+`exact_memory_phase_candidate.py` is an import-safe helper for the existing
+updater. It validates two existing service profiles through injected native
+checks, records one durable intent, and requests only the selected reader/writer
+generations to stop gracefully. It has no start, kill, credential-enrollment or
+retry path. The caller owns source verification, authorization, private exclusive
+writes and the launcher lease; this module creates no new permission or startup.
+
+Run its portable tests from the repository root:
+
+```text
+python -B integrations/mind-recovery-candidate/test_exact_memory_phase_candidate.py
+python -O -B integrations/mind-recovery-candidate/test_exact_memory_phase_candidate.py
+```
+
+The 28 behavior/race cases pass in both modes. A separate Windows disposable
+reader/writer check also passed observation, exact stop, replay refusal and full
+cleanup. This is component qualification; the complete updater transaction and
+production source bootstrap remain unqualified. This section does not activate
+the helper or change the dated historical candidate records below.
+
+
 ## Current state — 2026-11-16
 
 Live shared recall is phone-accepted and read-only. The deterministic card-to-Mind
