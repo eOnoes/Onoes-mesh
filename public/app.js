@@ -13,6 +13,7 @@ function activate(tab, focus = false, updateHash = true) {
     $(t.getAttribute('aria-controls')).hidden = !selected;
   }
   const name = tab?.getAttribute('aria-controls')?.replace(/^panel-/, '');
+  document.title = /^(overview|relay|inference|meter|workroom|agent|mind|control)$/.test(name) ? 'Onoes-Mesh / ' + name.charAt(0).toUpperCase() + name.slice(1) : 'Onoes-Mesh';
   if (updateHash && /^(overview|relay|inference|workroom|agent|mind|control)$/.test(name ?? '')) {
     try {
       const hash = '#' + name;
@@ -236,6 +237,57 @@ function message(text, error = false) {
   }
 }
 class SessionAuthorizationError extends Error {}
+// One in-flight authenticated health probe per exact demo OBJECT and generation;
+// a completed probe is never cached, so a later read failure re-verifies freshly.
+let readHealthFlight = null;
+// Explicit observational reads eligible for a fresh same-session health check.
+// Health itself stays outside this list; ordinary chat sends have a separate guard.
+const READ_UNAVAILABLE_ROUTES = [
+  /^\/api\/relay\/native\/api\/agents$/,
+  /^\/relay\/api\/agents\/[^/]+\/sessions$/,
+  /^\/relay\/api\/agents\/[^/]+\/sessions\/[^/]+\/messages(\?.*)?$/,
+  /^\/api\/relay\/codex\/status$/,
+  /^\/api\/inference\/status$/,
+  /^\/api\/inference-observation$/,
+  /^\/api\/node-probes$/,
+  /^\/api\/service-connections$/,
+  /^\/api\/worker-activity$/,
+];
+function isReadUnavailableCandidate(route, options) {
+  const method = (options?.method ?? 'GET').toUpperCase();
+  if (method === 'GET') return READ_UNAVAILABLE_ROUTES.some(pattern => pattern.test(route));
+  // Codex history and catalog are read-only POST endpoints; neither body is replayed.
+  return method === 'POST' && (route === '/api/relay/codex/history' || route === '/api/relay/codex/catalog');
+}
+function isRelayMessageRoute(route, options) {
+  return (options?.method ?? 'GET').toUpperCase() === 'POST' && /^\/relay\/api\/agents\/[^/?]+\/message$/.test(route);
+}
+async function verifyMeshHealthForRead(requestDemo, requestGeneration) {
+  // Never probe for a stale original request or an unfit context: admitted,
+  // visible, online and not workspace-locked are all required.
+  if (!admitted || lifecycleSuspended || workspaceLocked || !navigator.onLine || !proofAvailable()) return false;
+  if (requestGeneration !== generation || requestDemo !== demo) return false;
+  const key = { demo: requestDemo, generation: requestGeneration };
+  const inflight = readHealthFlight;
+  if (inflight && inflight.key.demo === requestDemo && inflight.key.generation === requestGeneration) return inflight.promise;
+  const promise = (async () => {
+    if (requestGeneration !== generation || requestDemo !== demo || !proofAvailable()) return false;
+    // Same api() path, bounded health deadline, credentials and proof. The health
+    // route is outside the whitelist, so this can never recurse into a probe.
+    await api('/api/health');
+    // Fresh authority only: every eligibility rule is rechecked after the await,
+    // so a completion landing after the context changed never acts on a
+    // replacement. Context equality is checked BEFORE proofAvailable, because
+    // proofAvailable itself can clear; a stale completion must never clear.
+    return admitted && !lifecycleSuspended && !workspaceLocked && navigator.onLine &&
+      requestDemo === demo && requestGeneration === generation && proofAvailable();
+  })();
+  readHealthFlight = { key, promise };
+  try { return await promise; } finally {
+    // Clear the holder only when it is still this exact flight.
+    if (readHealthFlight && readHealthFlight.key === key) readHealthFlight = null;
+  }
+}
 
 async function api(route, options = {}) {
   const bootstrap = route === '/api/trial-session/bootstrap';
@@ -252,8 +304,12 @@ async function api(route, options = {}) {
   // The explicit machine check runs up to 2s of discovery then up to 8s of SSH.
   // The Mind reader gets 4s server-side. Let Mesh report a reader failure
   // before the browser treats the request as a lost Mesh connection.
+  const relayMessage = isRelayMessageRoute(route, options);
+  const readObservation = isReadUnavailableCandidate(route, options);
   const timeoutMs = machineCheck ? 15000 : route === '/api/mind/recall' ? 6500 :
-    route === '/api/inference/chat' ? 18000 : /^\/api\/workroom\/.+\/(message|sync|handoff|approval)$/.test(route) ? 15000 : route === '/api/inference/approve' ? 8000 : 2500;
+    route === '/api/inference/chat' ? 18000 : /^\/api\/workroom\/.+\/(message|sync|handoff|approval)$/.test(route) ? 15000 : route === '/api/inference/approve' ? 8000 :
+    route === '/api/health' && (options.method || 'GET').toUpperCase() === 'GET' ? 8000 :
+    readObservation ? 12000 : relayMessage ? 22000 : 2500;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     checkRequest();
@@ -322,7 +378,23 @@ async function api(route, options = {}) {
       checkRequest();
       throw new Error('Machine check timed out. Tap Check machine status to try again.');
     }
-    if (e.name === 'AbortError' || e instanceof TypeError) { if (sameRequest()) clearPrivate('Local app unreachable. Private data cleared; reconnect and start a local task session.'); throw new Error('Local app unreachable or observation timed out.'); }
+    if (e.name === 'AbortError' || e instanceof TypeError) {
+      // An observed local timeout is not proof that admission ended. Eligible reads
+      // and ordinary Relay message POSTs with a fresh authenticated same-session
+      // health check avoid the global clear; nothing is ever replayed.
+      if ((isReadUnavailableCandidate(route, options) || relayMessage) && sameRequest() && !lifecycleSuspended && navigator.onLine && !workspaceLocked && currentDemo(requestDemo, requestGeneration)) {
+        let healthy = false;
+        try { healthy = await verifyMeshHealthForRead(requestDemo, requestGeneration); } catch { healthy = false; }
+        if (healthy && sameRequest() && currentDemo(requestDemo, requestGeneration)) {
+          if (relayMessage) {
+            throw new Error('Message send outcome unknown. The Mesh is reachable but the relay did not confirm delivery within the timeout. Your message may have been delivered and replied to. The receipt is saved; no automatic resend will occur.');
+          }
+          throw new Error('Read unavailable. The Mesh is reachable but this read timed out locally; the data may be stale — use Refresh.');
+        }
+      }
+      if (sameRequest()) clearPrivate('Connection interrupted while ' + ((function(){var m=(options&&options.method||'GET').toUpperCase(),r=route;if(m!=='GET')return 'making an app request';if(r==='/api/relay/native/api/agents')return 'loading the agent list';if(r.indexOf('/sessions/')!==-1&&r.indexOf('/messages')!==-1)return 'loading chat history';if(r.endsWith('/sessions'))return 'loading saved chats';if(r==='/api/health')return 'checking the connection';return 'making an app request'})()) + '. Reconnect to continue; saved chats are safe.');
+      throw new Error('Local app unreachable or observation timed out.');
+    }
     throw e;
   } finally { clearTimeout(timer); }
 }
