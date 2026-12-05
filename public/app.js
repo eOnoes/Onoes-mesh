@@ -171,7 +171,7 @@ function controls() {
   for (const workspace of ['workroom', 'relay']) {
     $(workspace + '-session-recovery').hidden = admitted;
     $(workspace + '-session-start').disabled = $('demo-start').disabled;
-    $(workspace + '-session-state').textContent = $('demo-state').textContent + (sessionRecoveryError ? ' ' + sessionRecoveryError : '') + (automaticAccess?' Use Reconnect workspace if needed. Saved tasks are safe.':' Choose Start fresh local session to verify access with the server. Saved tasks have not been deleted.');
+    $(workspace + '-session-state').textContent = workspace === 'relay' ? (!navigator.onLine ? 'You are offline. Reconnect when you are online. Saved messages are safe.' : (sessionRecoveryError ? 'Reconnection did not finish. Use Reconnect to try again. Saved messages are safe.' : 'Reconnect to continue chatting. Saved messages are safe. Reconnecting does not resend messages.')) : $('demo-state').textContent + (sessionRecoveryError ? ' ' + sessionRecoveryError : '') + (automaticAccess?' Use Reconnect workspace if needed. Saved tasks are safe.':' Choose Start fresh local session to verify access with the server. Saved tasks have not been deleted.');
   }
   $('demo-end').disabled = busy || lifecycleSuspended || !demo || !navigator.onLine;
   for (const id of ['relay-open','relay-close','relay-reconnect']) $(id).disabled = busy || lifecycleSuspended || !admitted || !navigator.onLine;
