@@ -59,8 +59,8 @@ try{
   server.listen(0,'127.0.0.1');await once(server,'listening');
   browser=await chromium.launch({headless:true,executablePath:process.env.M5_NODES_CHROMIUM});
   const results=[];
-  for(const [width,height] of [[390,844],[844,390],[1440,900]]){
-    const page=await browser.newPage({viewport:{width,height}});
+  for(const [width,height,coarse=false] of [[390,844],[844,390],[1440,900],[390,844,true]]){
+    const page=await browser.newPage({viewport:{width,height},hasTouch:coarse,isMobile:coarse});
     page.setDefaultTimeout(6000);
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto('http://127.0.0.1:'+server.address().port);
@@ -93,6 +93,41 @@ try{
         afterHeader:recovery?.previousElementSibling===frame.firstElementChild};
     });
     assert.deepEqual(recoveryPlacement,{sameNode:true,count:1,parent:true,afterHeader:true});
+
+    const actionChecks=[];
+    const action=page.locator('#relay-chat .chat-msg').last().locator('.fcp.copy');
+    for(const theme of ['dark','light']){
+      await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+      const beforeHeight=await page.locator('#relay-chat .chat-msg').last().evaluate(e=>e.getBoundingClientRect().height);
+      await action.hover();
+      await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('#relay-chat .chat-msg:last-child .chat-actions')).opacity)>.99);
+      const bounds=await action.evaluate(button=>{
+        const message=button.closest('.chat-msg'),text=message.querySelector('.chat-text'),row=message.querySelector('.chat-actions'),word=button.querySelector('.lbl');
+        const t=text.getBoundingClientRect(),a=row.getBoundingClientRect(),b=button.getBoundingClientRect(),w=word.getBoundingClientRect();
+        return {gap:a.top-t.bottom,buttonBackground:getComputedStyle(button).backgroundColor,wordBackground:getComputedStyle(word).backgroundColor,
+          buttonHeight:b.height,buttonWidth:b.width,wordHeight:w.height,wordWidth:w.width,messageHeight:message.getBoundingClientRect().height};
+      });
+      assert.ok(bounds.gap>=11.5,'Message actions overlap or crowd the text: '+JSON.stringify(bounds));
+      assert.equal(bounds.buttonBackground,'rgba(0, 0, 0, 0)','Whole button highlight overlaps its neighbors');
+      assert.notEqual(bounds.wordBackground,'rgba(0, 0, 0, 0)','Action word must receive its highlight');
+      assert.ok(bounds.wordWidth<bounds.buttonWidth&&bounds.wordHeight<=bounds.buttonHeight,'Highlight must stay inside the action button');
+      assert.ok(Math.abs(bounds.messageHeight-beforeHeight)<1,'Hover must not move message content');
+      if(coarse)assert.ok(bounds.buttonHeight>=44&&bounds.buttonWidth>=44,'Touch target shrunk below44px');
+      actionChecks.push({theme,...bounds});
+    }
+    await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+    const banner=await page.evaluate(()=>{
+      const recovery=document.getElementById('relay-session-recovery'),p=recovery.querySelector('p');
+      const saved={hidden:recovery.hidden,text:p.textContent};
+      recovery.hidden=false;p.textContent='Synthetic connection-recovery notice. Saved messages remain safe. '.repeat(3);
+      const f=document.querySelector('.relay-messenger').getBoundingClientRect(),h=document.querySelector('.relay-messenger-header').getBoundingClientRect(),r=recovery.getBoundingClientRect(),b=recovery.querySelector('button').getBoundingClientRect(),chat=document.getElementById('relay-chat').getBoundingClientRect(),form=document.getElementById('relay-form').getBoundingClientRect();
+      const result={headerBottom:h.bottom,top:r.top,bottom:r.bottom,left:r.left,right:r.right,width:f.width,transcriptTop:chat.top,composerBottom:form.bottom,buttonLeft:b.left,buttonRight:b.right,buttonHeight:b.height};
+      recovery.hidden=saved.hidden;p.textContent=saved.text;return result;
+    });
+    assert.ok(banner.top>=banner.headerBottom-1&&banner.transcriptTop>=banner.bottom-1,'Recovery notice overlaps header or transcript');
+    assert.ok(banner.left>=-1&&banner.right<=width+1&&banner.buttonLeft>=-1&&banner.buttonRight<=width+1,'Recovery notice overflows viewport');
+    assert.ok(banner.composerBottom<=height+2&&banner.buttonHeight>=44,'Recovery controls/composer inaccessible');
+
 
     const geometry=await page.locator('.relay-messenger').evaluate(frame=>{
       const f=frame.getBoundingClientRect(),c=document.getElementById('relay-form').getBoundingClientRect(),t=document.getElementById('relay-chat').getBoundingClientRect();
@@ -167,7 +202,7 @@ try{
     await choose('nims');assert.equal(await nativeInput.inputValue(),'Unsent Nims draft');
     for(const theme of width===390?['dark','light']:['dark']){
       await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
-      await page.screenshot({path:proof+'/synthetic-messenger-'+width+'-'+theme+'.png',fullPage:true});
+      await page.screenshot({path:proof+'/synthetic-messenger-'+width+(coarse?'-coarse':'')+'-'+theme+'.png',fullPage:true});
     }
     await menus.click();await page.locator('#relay-messenger-lock').click();
     await page.waitForFunction(()=>document.getElementById('relay-agent-toggle').disabled);
@@ -185,7 +220,7 @@ try{
     assert.equal(await page.evaluate(()=>window.fixtureBack),1,'Locked workspace navigation remains reachable');
     assert.equal(await page.evaluate(()=>window.fixtureWrites.length),0);
     assert.deepEqual(errors,[]);
-    results.push({width,height,geometry,nativePickerWithoutLegacyEntry:true,bothJumpArrows:true,draftsPreserved:true,olderReadingPosition:true,savedChatSwitching:true,keyboardCheck:'simulated visualViewport event, not physical keyboard',privacyCleared:true,newChatCancelledWithoutWrite:true,pageErrors:0});
+    results.push({width,height,coarse,actionChecks,banner,geometry,nativePickerWithoutLegacyEntry:true,bothJumpArrows:true,draftsPreserved:true,olderReadingPosition:true,savedChatSwitching:true,keyboardCheck:'simulated visualViewport event, not physical keyboard',privacyCleared:true,newChatCancelledWithoutWrite:true,pageErrors:0});
     await page.close();
   }
   await writeFile(proof+'/BROWSER.json',JSON.stringify({passed:true,scope:'SYNTHETIC candidate: actual UI/core/DOM, local fixture requests only',liveServiceContact:false,modelCalls:0,results},null,2));

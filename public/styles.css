@@ -1564,6 +1564,9 @@ body:has(#panel-relay:not([hidden]) .relay-messenger){overflow:hidden}
 .relay-messenger{position:fixed;z-index:1000;inset-inline:0;top:0px;height:100dvh;width:100%;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--bg);color:var(--ink);font-family:var(--mono)}
 .relay-messenger-header{flex:none;display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:44px;padding:8px 12px;padding-top:calc(8px + env(safe-area-inset-top));border-bottom:1px solid var(--border);background:var(--surface);color:var(--ink)}
 .relay-messenger-header button{min-height:44px;min-width:44px;border:1px solid var(--border);background:var(--raised);color:var(--ink)}
+.relay-messenger #relay-session-recovery{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface);color:var(--ink);min-width:0;overflow-wrap:anywhere}
+.relay-messenger #relay-session-recovery p{flex:1 1 160px;min-width:0;margin:0;font:12px/1.5 var(--mono);color:var(--muted);overflow-wrap:anywhere}
+.relay-messenger #relay-session-recovery button{flex:none;min-height:44px;min-width:44px;max-width:100%}
 .relay-messenger-menu{justify-self:start}
 .relay-messenger-title{justify-self:center;text-align:center;font:500 13px/1.5 var(--mono);color:var(--ink);white-space:nowrap;overflow:hidden}
 .relay-messenger-title::after{content:"";display:inline-block;width:.5em;height:1em;margin-left:.25em;background:currentColor;vertical-align:-.1em;animation:relay-messenger-cursor 1s steps(2,start) infinite}
@@ -1620,4 +1623,34 @@ body:has(#panel-relay:not([hidden]) .relay-messenger){overflow:hidden}
 }
 @media (max-width:959px){
   #panel-relay .relay-messenger-body #relay-chat,#panel-relay .relay-messenger-body [data-nims-history],#panel-relay:has(.relay-messenger) #relay-form.cmp,#panel-relay:has(.relay-messenger) [data-nims-compose],#panel-relay:has(.relay-messenger) [data-nims-new-form]{max-width:100%}
+}
+
+/* ============================================================================
+   Action row back in flow, word-only hover.
+
+   The absolute action row assumed a button shorter than the global 44px hit
+   area, so [reply] [copy] [hide] overlapped the end of a message and hovering
+   copy painted a tall grey box over the text above. The row now sits in normal
+   flow below the text with a constant 12px gap (kept in flow while opacity:0,
+   so hover causes no content jump), the old reserved padding-bottom is undone,
+   and only span.lbl - the actual action word - takes a hover/focus background;
+   the button itself stays transparent. Coarse pointers get a real 44px touch
+   box, which normal flow then reserves as physical height.
+   ========================================================================== */
+.chat-msg .chat-actions{position:static;left:auto;bottom:auto;
+  margin:0;margin-block-start:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.chat-msg .chat-body{padding-bottom:0}
+.chat-msg .chat-actions .fcp{float:none;margin:0;display:inline-flex;align-items:center;
+  justify-content:center;min-width:0;min-height:0;height:auto;width:auto;padding:4px 3px;
+  line-height:1.4;background:transparent;border:0}
+.chat-msg .chat-actions .fcp:hover,.chat-msg .chat-actions .fcp:focus-visible,
+.chat-msg .chat-actions .fcp.reply:hover,.chat-msg .chat-actions .fcp.reply:focus-visible,
+.chat-msg .chat-actions .fcp.copy:hover,.chat-msg .chat-actions .fcp.copy:focus-visible,
+.chat-msg .chat-actions .fcp.del:hover,.chat-msg .chat-actions .fcp.del:focus-visible{
+  background:transparent}
+.chat-msg .chat-actions .fcp .lbl{display:inline-block;padding:1px 3px;border-radius:3px;background:transparent}
+.chat-msg .chat-actions .fcp:hover .lbl,
+.chat-msg .chat-actions .fcp:focus-visible .lbl{background:var(--raised)}
+@media(pointer:coarse){
+  .chat-msg .chat-actions .fcp{min-height:44px;min-width:44px;padding:6px}
 }
