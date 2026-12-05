@@ -36,6 +36,7 @@ function boot(createRelayChat){
     if(route==='/relay/api/mesh-capabilities')return {taskSessionBinding:1};
     return {};
   };
+  window.fixtureOriginalRecovery=document.getElementById('relay-session-recovery');
   window.fixtureChat=createRelayChat({request});window.fixtureChat.setAvailable(true);
   const lock=document.getElementById('demo-end');lock.disabled=false;
   lock.addEventListener('click',()=>window.fixtureChat.clear());
@@ -73,6 +74,26 @@ try{
     await choose('echo');await page.locator('#relay-chat .chat-msg').first().waitFor();
     assert.equal(await badge.textContent(),'Echo');
     const input=page.locator('#relay-text');await input.fill('Unsent Echo draft');
+    // A delayed native close event must not steal a newly selected composer.
+    await menus.click();
+    const focusAfterClose=await page.evaluate(async()=>{
+      const drawer=document.getElementById('relay-history-drawer');
+      drawer.close();
+      document.getElementById('relay-text').focus();
+      await new Promise(resolve=>setTimeout(resolve,60));
+      return document.activeElement.id;
+    });
+    assert.equal(focusAfterClose,'relay-text','Queued close stole composer focus');
+    const recoveryPlacement=await page.evaluate(()=>{
+      const recovery=document.getElementById('relay-session-recovery');
+      const frame=document.querySelector('.relay-messenger');
+      return {sameNode:recovery===window.fixtureOriginalRecovery,
+        count:document.querySelectorAll('#relay-session-recovery').length,
+        parent:recovery?.parentElement===frame,
+        afterHeader:recovery?.previousElementSibling===frame.firstElementChild};
+    });
+    assert.deepEqual(recoveryPlacement,{sameNode:true,count:1,parent:true,afterHeader:true});
+
     const geometry=await page.locator('.relay-messenger').evaluate(frame=>{
       const f=frame.getBoundingClientRect(),c=document.getElementById('relay-form').getBoundingClientRect(),t=document.getElementById('relay-chat').getBoundingClientRect();
       return {top:f.top,height:f.height,bottom:f.bottom,composerBottom:c.bottom,transcriptHeight:t.height,width:document.documentElement.scrollWidth};
