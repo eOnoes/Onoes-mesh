@@ -135,6 +135,7 @@ export function createRelayChat({request}) {
   const sessionsStatus=document.getElementById('relay-sessions-status');
   const destination=document.getElementById('relay-chat-destination');
   const status=document.getElementById('relay-chat-status');
+  const receiptCheck=document.createElement('button');receiptCheck.type='button';receiptCheck.id='relay-check-previous-send';receiptCheck.textContent='Check previous send';receiptCheck.setAttribute('aria-label','Check previous send without resending');receiptCheck.hidden=true;receiptCheck.style.display='block';receiptCheck.style.marginBlockStart='0.5rem';receiptCheck.style.minHeight='44px';receiptCheck.addEventListener('click',()=>{if(!busy)core?.checkPending()});
   const send=document.getElementById('relay-send');
   const attach=document.getElementById('relay-add-files');
   let busy=false,lastPaint='',lastAgents='',lastSessions='',lastDestination='',lastTarget='',lastFirst=null,core;
@@ -175,6 +176,7 @@ export function createRelayChat({request}) {
     select.value=state.destination?.agentId || '';
     destination.textContent=state.destination ? `Destination: ${state.destination.name} (${state.destination.agentId}) · conversation ${state.destination.sessionId} · ${state.live?'current observation':'not confirmed current'}${state.observedAt?' · checked '+state.observedAt:''}` : 'Choose a destination. No agent is selected automatically.';
     status.textContent=legacyNims?'For Nims, use project chats above. This older Relay conversation is read-only.':state.note;
+    receiptCheck.hidden=!state.available||!state.pending||legacyNims;receiptCheck.disabled=busy||!state.available||state.initializing||state.sending||state.checkingReceipt;receiptCheck.textContent=state.checkingReceipt?'Checking previous send…':'Check previous send';status.append(receiptCheck);
     if(composer.value!==state.draft)composer.value=state.draft;
     composer.placeholder=legacyNims?'Open Nims project chats above to message Nims':state.destination?`${agentName} · type a message…`:'Choose an agent before writing a message';
     composer.disabled=busy||!state.available||state.initializing||state.sending||!state.destination||legacyNims;

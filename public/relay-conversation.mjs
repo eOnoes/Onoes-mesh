@@ -7,6 +7,8 @@ const validReceipt = p => p && Object.keys(p).sort().join(',') === 'agentId,hash
   p.version === 2 && identity(p.agentId) && identity(p.sessionId) && /^[0-9a-f-]{36}$/.test(p.id) && /^[0-9a-f]{64}$/.test(p.hash);
 const hashText = async text => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),n=>n.toString(16).padStart(2,'0')).join('');
 
+export function matchRelaySendReceipt(saved,reply){if(!validReceipt(saved))return null;if(reply===null||typeof reply!=='object'||Array.isArray(reply))return null;var rk=Object.keys(reply).sort().join(',');if(rk!=='ok,receipt')return null;if(reply.ok!==true)return null;var r=reply.receipt;if(r===null||typeof r!=='object'||Array.isArray(r))return null;var ck=Object.keys(r).sort().join(',');if(ck!=='agentId,hash,id,schema,sessionId,state')return null;if(r.schema!=='onoes-relay-send-receipt/v1')return null;if(r.id!==saved.id)return null;if(r.agentId!==saved.agentId)return null;if(r.sessionId!==saved.sessionId)return null;if(r.hash!==saved.hash)return null;var s=r.state;if(s==='pending'||s==='sending'||s==='accepted'||s==='failed'||s==='retrying'||s==='dead')return s;return null;}
+
 // One ordinary conversation; Relay owns durable history/outbox. Browser retains no message body.
 export function createRelayConversation({request,storage,onChange=()=>{},uuid=()=>crypto.randomUUID(),digest=hashText}) {
   let available=false,blocked=false,initializing=false,sending=false,live=false,epoch=0,reads=0;
@@ -14,6 +16,7 @@ export function createRelayConversation({request,storage,onChange=()=>{},uuid=()
   let refreshFlight=null;
   let sessions=[],sessionsLoading=false,sessionsNote='',sessionCatalogue=null,sessionFlight=null;
   let sendHold = '';
+  let receiptFlight=null;
   function observeDispatch(reply) {
     sendHold = reply.meshDispatchState === 'paused' ? 'Sending is paused for Mesh maintenance.'
       : reply.meshDispatchState === 'unavailable' ? 'Mesh could not check whether sending is available.' : '';
@@ -27,10 +30,10 @@ export function createRelayConversation({request,storage,onChange=()=>{},uuid=()
   function state() {
     const draft=destination ? drafts.get(key(destination)) || '' : '';
     const lengthHold=draft.length>4000 ? `${draft.length}/4000 characters. Please shorten your message; your full draft is kept until access ends.` : '';
-    return {available,initializing,sending,live,agents:[...agents],destination:destination && {...destination},
+    return {checkingReceipt:Boolean(receiptFlight&&receiptFlight.turn===epoch),available,initializing,sending,live,agents:[...agents],destination:destination && {...destination},
       messages:[...messages],observedAt,pending:pending && {...pending},note:[sendHold,lengthHold,note].filter(Boolean).join(' '),hasOlder,loadingOlder,
       draft,sessions:sessions.map(s=>({...s,current:s.id===agents.find(a=>a.id===destination?.agentId)?.sessionId})),sessionsLoading,sessionsNote,
-      canSend:available&&!sendHold&&!lengthHold&&!initializing&&!sending&&!blocked&&Boolean(destination)&&agents.some(peer=>peer.id===destination.agentId)&&(!pending||Boolean(same(pending,destination)))&&(live||Boolean(same(pending,destination)))};
+      canSend:available&&!sendHold&&!lengthHold&&!initializing&&!sending&&!(receiptFlight&&receiptFlight.turn===epoch)&&!blocked&&Boolean(destination)&&agents.some(peer=>peer.id===destination.agentId)&&(!pending||Boolean(same(pending,destination)))&&(live||Boolean(same(pending,destination)))};
   }
   const publish=()=>onChange(state());
   const current=turn=>available&&turn===epoch;
@@ -166,6 +169,49 @@ export function createRelayConversation({request,storage,onChange=()=>{},uuid=()
     sessionsLoading=false;sessionFlight=null;sessions=sessionCatalogue.list.map(s=>({...s,current:false}));
     note='Reading the explicitly selected conversation…';publish();await refresh();
   }
+  async function checkPending() {
+    if (!available || blocked || initializing || sending) return;
+    if (!pending) return;
+    if (receiptFlight && receiptFlight.turn === epoch) return;
+    const flight = { turn: epoch };
+    const receipt = { ...pending };
+    const serialized = JSON.stringify(receipt);
+    const originalDraft = drafts.get(key(receipt)) || '';
+    receiptFlight = flight;
+    publish();
+    try {
+      const originalHash = originalDraft.trim() ? await digest(originalDraft.trim()) : null;
+      if (!current(flight.turn)) return;
+      if (receiptFlight !== flight) return;
+      if (JSON.stringify(pending) !== serialized) return;
+      if (storage.getItem(RECEIPT_KEY) !== serialized) throw new Error('Saved receipt changed.');
+      const reply = await request('/relay/api/agents/' + encodeURIComponent(receipt.agentId) + '/outbox/' + encodeURIComponent(receipt.id), { method: 'GET' });
+      if (!current(flight.turn)) return;
+      if (receiptFlight !== flight) return;
+      if (JSON.stringify(pending) !== serialized) return;
+      const status = matchRelaySendReceipt(receipt, reply);
+      if (status === null) throw new Error('No matching receipt proof.');
+      if (status === 'accepted') {
+        if (storage.getItem(RECEIPT_KEY) !== serialized) throw new Error('Saved receipt changed.');
+        storage.removeItem(RECEIPT_KEY);
+        if (storage.getItem(RECEIPT_KEY) !== null) throw new Error('Receipt could not be cleared.');
+        pending = null;
+        if (originalHash === receipt.hash && drafts.get(key(receipt)) === originalDraft) {
+          drafts.delete(key(receipt));
+        }
+        note = 'Relay already accepted this message. No resend was made; acceptance is separate from an agent reply.';
+      } else {
+        note = 'Receipt state: ' + status + '. Saved receipt retained; no resend was made.';
+      }
+    } catch (_) {
+      if (current(flight.turn) && receiptFlight === flight) {
+        note = 'Could not verify the previous send. Receipt and draft retained; no resend was made.';
+      }
+    } finally {
+      if (receiptFlight === flight) receiptFlight = null;
+      if (current(flight.turn)) publish();
+    }
+  }
   async function send() {
     if(!state().canSend)return;
     const text=state().draft.trim();if(!text)return;
@@ -195,7 +241,7 @@ export function createRelayConversation({request,storage,onChange=()=>{},uuid=()
     finally{if(current(turn)){sending=false;publish();}}
   }
   return {
-    state,refresh,select,selectSession,send,loadOlder,listSessions,
+    state,refresh,select,selectSession,send,loadOlder,listSessions,checkPending,
     setDraft(text){if(available&&destination&&!sending){drafts.set(key(destination),String(text));publish();}},
     async setAvailable(value){
       value=Boolean(value);if(value===available)return;
