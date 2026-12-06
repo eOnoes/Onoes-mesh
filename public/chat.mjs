@@ -1,6 +1,7 @@
 import {createNimsChatReader} from './nims-chat.mjs';
 import {createRelayConversation} from './relay-conversation.mjs';
 import {createRelayTaskProgress} from './relay-task-progress.mjs';
+import {createRelayLocalWorker} from './relay-local-worker.mjs';
 
 const chat = document.getElementById('relay-chat');
 const composer = document.getElementById('relay-text');
@@ -126,6 +127,7 @@ export function createRelayChat({request}) {
   if(!chat || !form) return {setAvailable(){},clear(){},refresh:async()=>{}};
   const nativeReader=createNimsChatReader({root:document.getElementById('relay-nims-chats'),request});
   const taskProgress=createRelayTaskProgress({root:document.getElementById('relay-task-progress'),button:document.getElementById('relay-task-progress-open'),request,document});
+  const localWorkerReport=createRelayLocalWorker({root:document.getElementById('relay-local-worker'),button:document.getElementById('relay-local-worker-open'),request,document});
   const select=document.getElementById('relay-chat-agent');
   const current=document.getElementById('relay-chat-current');
   const refreshButton=document.getElementById('relay-chat-refresh');
@@ -245,7 +247,7 @@ export function createRelayChat({request}) {
     if(!badge||badge.dataset.agentId==='nims'||badge.dataset.agentId!==snapshot.destination.agentId)return;
     core.listSessions();
   });
-  return {refresh,setAvailable(value,isBusy=false){busy=isBusy;nativeReader.setAvailable(value);taskProgress.setAvailable(value,isBusy);core.setAvailable(value);draw(core.state());messenger.setAvailable(value);},clear(){nativeReader.clear();taskProgress.clear();core.setAvailable(false);lastSessions='';draw(core.state());messenger.setAvailable(false);}};
+  return {refresh,setAvailable(value,isBusy=false){busy=isBusy;nativeReader.setAvailable(value);taskProgress.setAvailable(value,isBusy);localWorkerReport.setAvailable(value,isBusy);core.setAvailable(value);draw(core.state());messenger.setAvailable(value);},clear(){nativeReader.clear();taskProgress.clear();localWorkerReport.clear();core.setAvailable(false);lastSessions='';draw(core.state());messenger.setAvailable(false);}};
 }
 // --- chat chrome ------------------------------------------------------------------
 // Two things the conversation needs to be usable: a width you can drag, and a scroll
@@ -509,7 +511,14 @@ export function createRelayMessenger({document}) {
     historyDrawer.dialog.close();
     if (overviewTab && typeof overviewTab.click === 'function') overviewTab.click();
   });
-  historyDrawer.content.append(nativeNav, ordinaryNav, back);
+  // The SAME existing Local coder button moves here as a direct drawer child, after
+  // both navs and before Back, so it is available for Nims and ordinary Echo alike.
+  // Node identity, IDs and listeners survive the move; never clone or replace it.
+  const localWorkerButton = document.getElementById('relay-local-worker-open');
+  // Capture phase: close the history drawer BEFORE the component's bubble click
+  // opens its own report dialog, so no modal overlay is left stranded.
+  if (localWorkerButton) localWorkerButton.addEventListener('click', () => historyDrawer.dialog.close(), true);
+  historyDrawer.content.append(nativeNav, ordinaryNav, ...(localWorkerButton ? [localWorkerButton] : []), back);
 
   const more = document.createElement('details');
   more.className = 'relay-messenger-more';

@@ -33,6 +33,7 @@ import { withRemoteHardware } from './lib/tripp-hardware.mjs';
 import { createLocalInference, createDisabledLocalAdapter } from './lib/local-inference.mjs';
 import {createRookRuntime, nativeRookOptions} from './lib/workroom-rook.mjs';
 import {writerQuiescenceBlockers} from './lib/workroom-claim-policy.mjs';
+import {createLocalWorkerObservation} from './lib/local-worker-observation.mjs';
 import {prepareNativeProjectSync,prepareNativeProjectCapture} from './integrations/project-sync-native-candidate.mjs';
 
 export const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -62,6 +63,7 @@ staticFiles.set('/nims-chat.mjs', ['public/nims-chat.mjs', 'text/javascript']);
 staticFiles.set('/nims-chat-state.mjs', ['public/nims-chat-state.mjs', 'text/javascript']);
 staticFiles.set('/relay-conversation.mjs', ['public/relay-conversation.mjs', 'text/javascript']);
 staticFiles.set('/relay-task-progress.mjs', ['public/relay-task-progress.mjs', 'text/javascript']);
+staticFiles.set('/relay-local-worker.mjs', ['public/relay-local-worker.mjs', 'text/javascript']);
 staticFiles.set('/lead-policy.mjs', ['public/lead-policy.mjs', 'text/javascript']);
 staticFiles.set('/workroom-plan.mjs', ['public/workroom-plan.mjs', 'text/javascript']);
 staticFiles.set('/workroom-status.mjs', ['public/workroom-status.mjs', 'text/javascript']);
@@ -110,7 +112,7 @@ async function activity(registryPath) {
     return await readWorkerActivity({ registryPath, nowIso: new Date().toISOString(), staleAfterMs: 600000 });
   } catch { return snapshot('unavailable'); }
 }
-export async function startApp({ port = 0, dataDir = 'data/mesh', registryPath, activitySource = 'disposable_fixture', serviceConfig = {}, inferenceConfig, inferenceTestReader, nodeProbeTestOptions, mindRecallTestOptions, mindRecallOptions, localInferenceTestOptions, supervisedInferenceTestOptions, rookRuntimeTestOptions, rookEnrollment, projectSyncTestOptions, projectSyncOptions, projectCaptureOptions, nativeWorkerOptions, codexDesktopOptions, sessionTtlMs = 300000, sessionNow, relayEnabled = process.env.MESH_RELAY === '1' } = {}) {
+export async function startApp({ port = 0, dataDir = 'data/mesh', registryPath, activitySource = 'disposable_fixture', serviceConfig = {}, inferenceConfig, inferenceTestReader, nodeProbeTestOptions, mindRecallTestOptions, mindRecallOptions, localInferenceTestOptions, supervisedInferenceTestOptions, rookRuntimeTestOptions, rookEnrollment, projectSyncTestOptions, projectSyncOptions, projectCaptureOptions, nativeWorkerOptions, codexDesktopOptions, localWorkerObservationOptions, sessionTtlMs = 300000, sessionNow, relayEnabled = process.env.MESH_RELAY === '1' } = {}) {
   // Process configuration only. Standalone wins over ambient Relay enablement
   // and never constructs the native node reader or imports inference workers.
   const standalone = process.env.MESH_STANDALONE === '1';
@@ -158,6 +160,16 @@ export async function startApp({ port = 0, dataDir = 'data/mesh', registryPath, 
       Object.keys(localInferenceTestOptions).some(k => !['adapter', 'now'].includes(k)) ||
       localInferenceTestOptions.adapter?.source !== 'disposable_fixture')) throw new Error('Invalid inference fixture.');
   const observeSupervisor = createSupervisorObservation({enabled:!standalone && process.env.MESH_MODEL_OBSERVATION==='1'});
+  // Trusted in-process callback only; HTTP/CLI/env never supply an observer path.
+  // Standalone ignores any valid callback and never invokes it; no options at all
+  // leaves the reader unconfigured (configured:false).
+  if (localWorkerObservationOptions !== undefined && (!localWorkerObservationOptions ||
+      typeof localWorkerObservationOptions !== 'object' ||
+      Array.isArray(localWorkerObservationOptions) ||
+      Object.keys(localWorkerObservationOptions).some(key => !['observe', 'timeoutMs'].includes(key))))
+    throw new Error('Invalid local worker observation options.');
+  const localWorkerObservation = createLocalWorkerObservation(standalone ? {} : (localWorkerObservationOptions ?? {}));
+
   let localInference = standalone
     ? createLocalInference({adapter:createDisabledLocalAdapter('STANDALONE_NOT_CONFIGURED')})
     : localInferenceTestOptions ? createLocalInference(localInferenceTestOptions) : createPendingNemotronInference();
@@ -372,6 +384,13 @@ export async function startApp({ port = 0, dataDir = 'data/mesh', registryPath, 
         return send(200,result);
       }
       if (route === '/api/relay' && ['GET', 'HEAD'].includes(req.method)) return send(200, await relay.snapshot());
+      if (route === '/api/relay/local-worker') {
+        if (req.method !== 'GET') throw new TaskError(405, 'Method not allowed.');
+        // Read-only factory projection only; current()/send recheck the session after the async read.
+        const projection = await localWorkerObservation.read();
+        if (!current()) return;
+        return send(200, projection);
+      }
       if (route === '/api/relay/shell' && ['GET', 'HEAD'].includes(req.method)) return send(200, { html: await relay.shell() });
       const relayAsset = /^\/api\/relay\/static\/([a-z.-]+)$/.exec(route)?.[1];
       if (relayAsset && relayAssets.has(relayAsset) && ['GET','HEAD'].includes(req.method))
