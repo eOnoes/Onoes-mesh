@@ -1,9 +1,8 @@
 # Onoes-Mind memory provider for Hermes
 
-This adapter uses Hermes's supported MemoryProvider plugin seam. Copying this
-package does not enroll an agent or activate a private home. Live deployment
-status and exact access approvals belong in the operator's private checkpoint.
-The existing shared-project MCP reader remains independent.
+This adapter uses Hermes's supported MemoryProvider plugin seam. Copying this package does not enroll an agent or activate a private home. The existing shared-project MCP reader remains independent.
+
+This README contains implementation contracts and historical qualification/rollout snapshots. Statements about activation or connectivity in those snapshots are historical records, not live inventory. Current deployment status and authorization must be verified in the operator's private checkpoint plus actual source-pinned runtime evidence. No claim is made here about any current host being connected, offline, or unenrolled.
 
 ## Behavior
 
@@ -140,7 +139,7 @@ checks under each Python version. The long 3.14 process check emitted a schedule
 180-second diagnostic stack while checking Windows permissions and later passed;
 that snapshot did not terminate the run or trigger a retry.
 
-Live Echo setup remains unactivated. A realistic conversational recall check
+At the time of qualification, the Echo setup had not yet been activated. A realistic conversational recall check
 exposed a provider query issue: passing the whole sentence to literal AND search
 missed the saved fact. Follow-up qualification corrected it with bounded keyword
 selection and ranked private alternatives; the exact previously failing question
@@ -800,7 +799,9 @@ until the existing route and that exact test actor are reconciled. No new trial,
 route, live credential or agent access follows from publishing this source.
 
 
-## Current Cyony connection status
+## Historical Cyony connection snapshot
+
+This section records a past connection state observed during qualification. It is not current live status and does not constitute authority to replay old setup steps.
 
 The owner successfully approved the existing Echo-PC to Cyony SSH connection
 from his phone. The expected host/account and the current running container
