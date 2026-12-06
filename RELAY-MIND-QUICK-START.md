@@ -56,10 +56,18 @@ An empty result means no match in permitted scopes — not proof data was delete
 
 You can ask Echo to read Nims's current shared handoff from Mind and report its author, revision and next action. A later update does not prove Echo already read it. The Nims→Mind→Echo read path already passed an actual bounded check.
 
+1. Open the existing Mind link: https://emitchell.tail8c4a75.ts.net:8453/#mind
+2. Go to **Shared handoff library** → **Load shared handoffs**.
+3. Filter loaded results by author, project, or next action.
+4. Choose the Nims row.
+5. Read **Author**, **Document revision**, **Next action**, and **Provenance**.
+
+This is a snapshot. Tap **Load shared handoffs** again to check for updates. No fixed revision number is required. No private-home or history mirroring, and no new permissions are involved.
+
 ## If Something Seems Stuck
 
 - Refresh or reopen to read saved history. Drafts are memory-only and may be lost when access ends.
-- An uncertain send is not a failed send. Don't blindly resend, create new IDs, or auto-retry. Check the message's existing delivery status; if it's still unclear, ask Nims or Echo for help with that exact message.
+- An uncertain send is not a failed send. This button covers ordinary agents only, not native Nims. If visible, **Check previous send** reads the exact saved receipt without resending. A matching accepted receipt can clear its send hold, but acceptance is not a reply or completion. Unverified or nonaccepted receipts stay; do not create new IDs, resend, or auto-retry—ask for help with the same message.
 - **Back to Mesh** in the top-left menu returns to the other tabs, including when the workspace is locked. **Lock workspace** uses the existing privacy lock.
 - Nims keeps its native project chats. For ordinary agents, the left menu's **Saved chats** lists the sessions that backend exposes; selecting one reads its history, the current label means the backend's current chat, and **Use current** returns to the chat that can accept a fresh reply. Older chats are read-only for fresh sends; nothing is auto-created, auto-activated or auto-sent. The menu does not promise chats the backend never exposed.
 - No attachment support is currently promised.
