@@ -107,6 +107,72 @@ await check('revoked proof during a health request cannot preserve admission',as
 await check('health authorization denial locks instead of granting a read exception',async()=>{
  const f=fixture({health:'unauthorized'});await assert.rejects(f.send('/api/relay/native/api/agents','GET'));assert.equal(f.admitted(),false);assert.equal(f.calls.length,2);assert.equal(f.clears.length,1);
 });
+for(const [route,method,deadline] of [['/api/mind/status','GET',12000],['/api/mind/handoffs','POST',12000],['/api/mind/recall','POST',6500]]){
+ await check('delayed-read success '+route,async()=>{
+  const f=fixture({scenario:'delayed-read'});
+  await f.send(route,method);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].route,route);
+  assert.equal(f.calls[0].method,method);
+  assert.equal(f.clears.length,0);
+  assert(f.timers.some(t=>t.ms===deadline));
+  assert(f.admitted());
+ });
+ await check('lost read+healthy probe '+route,async()=>{
+  const f=fixture({scenario:'lost',health:'healthy'});
+  await assert.rejects(f.send(route,method),/Read unavailable/);
+  assert.equal(f.calls.length,2);
+  assert.equal(f.calls[0].route,route);
+  assert.equal(f.calls[0].method,method);
+  assert.equal(f.calls[1].route,'/api/health');
+  assert.equal(f.calls[1].method,'GET');
+  assert.equal(f.clears.length,0);
+  assert(f.admitted());
+ });
+ await check('denied403 clears '+route,async()=>{
+  const f=fixture({scenario:'denied'});
+  await assert.rejects(f.send(route,method));
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].route,route);
+  assert.equal(f.clears.length,1);
+  assert(!f.admitted());
+ });
+ await check('timeout+health unauthorized '+route,async()=>{
+  const f=fixture({scenario:'lost',health:'unauthorized'});
+  await assert.rejects(f.send(route,method));
+  assert.equal(f.calls.length,2);
+  assert.equal(f.calls[0].route,route);
+  assert.equal(f.calls[1].route,'/api/health');
+  assert.equal(f.clears.length,1);
+  assert(!f.admitted());
+ });
+}
+await check('strict exclusion mind variants',async()=>{
+ for(const [r,m] of [
+    ['/api/mind/status?foo=1','GET'],
+    ['/api/mind/status/','GET'],
+    ['/api/mind/status/extra','GET'],
+    ['/api/mind/status','POST'],
+    ['/api/mind/handoffs?x=1','POST'],
+    ['/api/mind/handoffs/','POST'],
+    ['/api/mind/handoffs/extra','POST'],
+    ['/api/mind/handoffs','GET'],
+    ['/api/mind/recall?x=1','POST'],
+    ['/api/mind/recall/','POST'],
+    ['/api/mind/recall/extra','POST'],
+    ['/api/mind/recall','GET'],
+    ['/api/mind/remember','POST'],
+    ['/api/mind/correct','POST'],
+  ]){
+  const f=fixture({scenario:'lost',health:'healthy'});
+  await assert.rejects(f.send(r,m));
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].route,r);
+  assert.equal(f.clears.length,1);
+  assert(!f.admitted());
+ }
+});
+
 const proof={passed:records.every(r=>r.passed),tests:records,source:path.resolve(file),networkCalls:0,modelMessages:0};
 if(proofFile)await writeFile(proofFile,JSON.stringify(proof,null,2),{flag:'wx'});
 console.log(JSON.stringify(proof));if(!proof.passed)process.exitCode=1;

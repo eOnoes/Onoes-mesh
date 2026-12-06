@@ -247,6 +247,7 @@ const READ_UNAVAILABLE_ROUTES = [
   /^\/relay\/api\/agents\/[^/]+\/sessions$/,
   /^\/relay\/api\/agents\/[^/]+\/sessions\/[^/]+\/messages(\?.*)?$/,
   /^\/api\/relay\/codex\/status$/,
+  /^\/api\/mind\/status$/,
   /^\/api\/inference\/status$/,
   /^\/api\/inference-observation$/,
   /^\/api\/node-probes$/,
@@ -256,8 +257,8 @@ const READ_UNAVAILABLE_ROUTES = [
 function isReadUnavailableCandidate(route, options) {
   const method = (options?.method ?? 'GET').toUpperCase();
   if (method === 'GET') return READ_UNAVAILABLE_ROUTES.some(pattern => pattern.test(route));
-  // Codex history and catalog are read-only POST endpoints; neither body is replayed.
-  return method === 'POST' && (route === '/api/relay/codex/history' || route === '/api/relay/codex/catalog');
+  // Codex history/catalog and Mind recall/handoff catalog are read-only POSTs; no bodies replayed.
+  return method === 'POST' && (route === '/api/relay/codex/history' || route === '/api/relay/codex/catalog' || route === '/api/mind/recall' || route === '/api/mind/handoffs');
 }
 function isRelayMessageRoute(route, options) {
   return (options?.method ?? 'GET').toUpperCase() === 'POST' && /^\/relay\/api\/agents\/[^/?]+\/message$/.test(route);
