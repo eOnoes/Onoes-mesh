@@ -173,6 +173,63 @@ await check('strict exclusion mind variants',async()=>{
  }
 });
 
+await check('relay local-worker delayed-read GET succeeds',async()=>{
+ const f=fixture({scenario:'delayed-read'});
+ await f.send('/api/relay/local-worker','GET');
+ assert.strictEqual(f.timers[0].ms,12000);
+ assert.strictEqual(f.calls.length,1);
+ assert.strictEqual(f.calls[0].route,'/api/relay/local-worker');
+ assert.strictEqual(f.calls[0].method,'GET');
+ assert.strictEqual(f.admitted(),true);
+ assert.strictEqual(f.clears.length,0);
+});
+
+await check('relay local-worker lost read + healthy health probe',async()=>{
+ const f=fixture({scenario:'lost',health:'healthy'});
+ await assert.rejects(f.send('/api/relay/local-worker','GET'),/Read unavailable/);
+ assert.strictEqual(f.calls.length,2);
+ assert.strictEqual(f.calls[0].route,'/api/relay/local-worker');
+ assert.strictEqual(f.calls[0].method,'GET');
+ assert.strictEqual(f.calls[1].route,'/api/health');
+ assert.strictEqual(f.calls[1].method,'GET');
+ assert.strictEqual(f.admitted(),true);
+ assert.strictEqual(f.clears.length,0);
+});
+
+await check('relay local-worker denied 403 rejects and clears',async()=>{
+ const f=fixture({scenario:'denied'});
+ await assert.rejects(f.send('/api/relay/local-worker','GET'));
+ assert.strictEqual(f.calls.length,1);
+ assert.strictEqual(f.admitted(),false);
+ assert.strictEqual(f.clears.length,1);
+});
+
+await check('relay local-worker lost read + health unauthorized rejects and clears',async()=>{
+ const f=fixture({scenario:'lost',health:'unauthorized'});
+ await assert.rejects(f.send('/api/relay/local-worker','GET'));
+ assert.strictEqual(f.calls.length,2);
+ assert.strictEqual(f.admitted(),false);
+ assert.strictEqual(f.clears.length,1);
+});
+
+await check('relay local-worker strict exclusion: query, slash, segment, other methods',async()=>{
+ for(const [route,method] of [
+  ['/api/relay/local-worker?foo=1','GET'],
+  ['/api/relay/local-worker/','GET'],
+  ['/api/relay/local-worker/extra','GET'],
+  ['/api/relay/local-worker','POST'],
+  ['/api/relay/local-worker','PUT'],
+  ['/api/relay/local-worker','DELETE']
+ ]){
+  const f=fixture({scenario:'lost'});
+  await assert.rejects(f.send(route,method));
+  assert.strictEqual(f.calls.length,1);
+  assert.strictEqual(f.admitted(),false);
+  assert.strictEqual(f.clears.length,1);
+ }
+});
+
+
 const proof={passed:records.every(r=>r.passed),tests:records,source:path.resolve(file),networkCalls:0,modelMessages:0};
 if(proofFile)await writeFile(proofFile,JSON.stringify(proof,null,2),{flag:'wx'});
 console.log(JSON.stringify(proof));if(!proof.passed)process.exitCode=1;

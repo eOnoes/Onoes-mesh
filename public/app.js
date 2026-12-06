@@ -248,6 +248,7 @@ const READ_UNAVAILABLE_ROUTES = [
   /^\/relay\/api\/agents\/[^/]+\/sessions\/[^/]+\/messages(\?.*)?$/,
   /^\/api\/relay\/codex\/status$/,
   /^\/api\/mind\/status$/,
+  /^\/api\/relay\/local-worker$/,
   /^\/api\/inference\/status$/,
   /^\/api\/inference-observation$/,
   /^\/api\/node-probes$/,
