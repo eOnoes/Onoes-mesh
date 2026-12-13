@@ -33,6 +33,23 @@ The existing shared-project MCP reader remains independent.
 - Subagent, cron and flush contexts cannot read or write this primary-agent home.
   Same-account scoping is not isolation from hostile code under that Windows user.
 
+## Portable memory tool
+
+Windows and portable Hermes share one flat object schema. Only `action` is
+universally required. The description lists each action's fields. Hermes
+normalizes the function wrapper and deduplicates names. It can pass parameter
+unions straight through to a backend, so keep action-specific conditions out
+of the wire grammar. The plugin and portable SDK enforce them before I/O.
+A schema-valid payload can still be refused. Never retry a refused or
+unconfirmed write with a replacement event ID.
+
+Run `test_action_schema.py` and `test_provider.py` together as described below,
+with `jsonschema` available. The former tests Draft 7 and 2020-12 and the
+portable subset. The latter checks action validation, journal behavior and
+the serialized tool in Hermes Chat Completions (including compatible local
+servers), Responses, Anthropic and Bedrock request builders. These are
+offline checks. They do not prove live vendor or inference-server acceptance.
+
 ## Integration contract
 
 Requires Mind's private-home transport with exact binding fingerprints and ranked

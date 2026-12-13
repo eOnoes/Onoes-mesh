@@ -120,6 +120,119 @@ def call(manager,action,**kwargs):
     return json.loads(manager.handle_tool_call("onoes_memory",{"action":action,**kwargs}))
 
 
+def test_memory_schema_survives_hermes_transports(fixture):
+    from agent.memory_manager import normalize_tool_schema
+    from agent.transports.anthropic import AnthropicTransport
+    from agent.transports.bedrock import BedrockTransport
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    from agent.transports.codex import ResponsesApiTransport
+
+    profile = fixture[2]["nims"]
+    with scope(profile["home"]):
+        provider, manager = loaded(profile)
+        try:
+            tool, = manager.get_all_tool_schemas()
+            assert tool == provider.get_tool_schemas()[0]
+            wrapped = {"type": "function", "function": tool}
+            assert normalize_tool_schema(wrapped) == tool
+            params = tool["parameters"]
+            assert set(params) == {"type", "properties", "additionalProperties", "required"}
+            for transport, path in (
+                (ChatCompletionsTransport, ("function", "parameters")),
+                (ResponsesApiTransport, ("parameters",)),
+                (AnthropicTransport, ("input_schema",)),
+                (BedrockTransport, ("toolSpec", "inputSchema", "json")),
+            ):
+                # Exercise both the conversion seam and the actual request builder.
+                # No client, model selection or network request is needed.
+                adapter = transport()
+                converted, = adapter.convert_tools(json.loads(json.dumps([wrapped])))
+                request = adapter.build_kwargs(
+                    "offline-fixture", [{"role":"user", "content":"schema check"}],
+                    json.loads(json.dumps([wrapped])))
+                outgoing, = request.get("toolConfig", request)["tools"]
+                for definition in (converted, outgoing):
+                    wire = json.loads(json.dumps(definition, allow_nan=False))
+                    for key in path:
+                        wire = wire[key]
+                    assert wire == params, transport.__name__
+        finally:
+            manager.shutdown_all()
+
+
+def test_runtime_action_contract_before_any_io(fixture, monkeypatch):
+    # PortableOnoesMindProvider delegates to AgentHomeSession, which uses this validator.
+    from onoes_mind.agent_home_tool import validate
+    writer, _, profiles = fixture
+    profile = profiles["nims"]
+    with scope(profile["home"]):
+        provider, manager = loaded(profile)
+        try:
+            before = writer.db.total_changes
+
+            def unexpected(*args, **kwargs):
+                pytest.fail("invalid arguments reached the journal or transport")
+
+            monkeypatch.setattr(provider._journal, "hold", unexpected)
+            monkeypatch.setattr(provider._client, "call", unexpected)
+
+            def reject(args):
+                with pytest.raises(ValueError):
+                    validate(args)
+                with pytest.raises(ValueError):
+                    provider._validated(args)
+                result = json.loads(provider.handle_tool_call("onoes_memory", args))
+                assert result == {"ok": False, "code": "invalid_or_unavailable_profile_request"}
+
+            fields = dict(query="coffee", kind="profile", match_mode="any", limit=5,
+                          max_bytes=4096, text="note", event_id="evt-1", record_id="rec-9",
+                          expected_revision_id=3)
+            edit = {"event_id", "record_id", "expected_revision_id"}
+            rules = {
+                "recall": (set(), {"query", "kind", "match_mode", "limit", "max_bytes"}),
+                "remember": ({"event_id", "text"}, {"kind"}),
+                "correct": (edit | {"text"}, set()),
+                "forget": (edit, set()),
+                "pending": (set(), set()),
+                "reconcile": ({"event_id"}, set()),
+            }
+            for action, (required, optional) in rules.items():
+                minimal = {"action":action, **{k:fields[k] for k in required}}
+                full = {**minimal, **{k:fields[k] for k in optional}}
+                for valid in (minimal, full):
+                    assert validate(valid) == provider._validated(valid)
+                for key in minimal:
+                    reject({k:v for k,v in minimal.items() if k != key})
+                for key in fields.keys() - required - optional:
+                    reject({**full, key:fields[key]})
+                reject({**full, "unknown":True})
+
+            write = dict(action="remember", event_id="evt-1", text="note")
+            reject({**write, **{k:fields[k] for k in ("record_id","expected_revision_id","limit","max_bytes")}})
+            for kind in ("all", "unknown"):
+                reject({**write, "kind":kind})
+            for key, value in (("limit", True), ("limit", 21), ("max_bytes", 1023),
+                               ("max_bytes", 16385), ("query", " "), ("query", "x"*513),
+                               ("match_mode", "sometimes")):
+                reject({"action":"recall", key:value})
+            reject({**write, "text":"sk-" + "x"*48})  # synthetic secret shape
+            reject({"action":"recall","match_mode":"any"})
+            for valid in ({"action":"recall","match_mode":"all"}, {"action":"recall","kind":"all"}):
+                assert validate(valid) == provider._validated(valid)
+            for action in ("purge", "remember ", None, [], 0):
+                reject({"action":action})
+            for value in ("", " ", "x"*129, True):
+                reject({**write, "event_id":value})
+                reject({"action":"forget", "event_id":"evt-2", "record_id":value,
+                        "expected_revision_id":1})
+            for value in (0, -1, True, 1.5, "1", 9007199254740992):
+                reject({"action":"correct", "event_id":"evt-3", "record_id":"rec-1",
+                        "expected_revision_id":value, "text":"new"})
+            assert writer.db.total_changes == before
+        finally:
+            manager.shutdown_all()
+
+
 def test_real_loader_manager_selected_fact_correction_forget_and_no_transcript_ingestion(fixture):
     writer,server,profiles = fixture
     with scope(profiles["nims"]["home"]):

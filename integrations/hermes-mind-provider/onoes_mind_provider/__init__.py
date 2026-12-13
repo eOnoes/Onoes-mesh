@@ -148,42 +148,19 @@ class OnoesMindProvider(MemoryProvider):
             "expected_revision_id":{"type":"integer","minimum":1,"maximum":9007199254740991},
             "limit":{"type":"integer","minimum":1,"maximum":20},
             "max_bytes":{"type":"integer","minimum":1024,"maximum":16384}}
-        branches = [("recall",[],["query","kind","limit","max_bytes","match_mode"]),
-            ("remember",["event_id","text"],["kind"]),
-            ("correct",["event_id","record_id","expected_revision_id","text"],[]),
-            ("forget",["event_id","record_id","expected_revision_id"],[]),
-            ("pending",[],[]),
-            ("reconcile",["event_id"],[])]
-        one_of = []
-        for action,required,optional in branches:
-            fields = {"action":{"const":action}}
-            for field in [*required,*optional]:
-                if action == "remember" and field == "kind":
-                    narrowed = dict(properties["kind"]); narrowed["enum"] = ["memory","profile"]
-                    fields["kind"] = narrowed
-                else:
-                    fields[field] = properties[field]
-            branch = {"type":"object","additionalProperties":False,"required":["action",*required],"properties":fields}
-            if action == "recall":
-                without_query = {name:schema for name,schema in fields.items() if name != "query"}
-                without_query["match_mode"] = {**properties["match_mode"],"enum":["all"]}
-                branch["oneOf"] = [
-                    {"type":"object","additionalProperties":False,"required":["action","query"],"properties":fields},
-                    {"type":"object","additionalProperties":False,"required":["action"],"properties":without_query}]
-            one_of.append(branch)
+        # Keep the advertised schema flat. _validated and the portable SDK enforce
+        # the action-specific rules before journal or client access.
         return [{"name":"onoes_memory","description":
-            "Read or update your private Onoes-Mind home. action is always required; send ONLY the fields for that "
-            "chosen action and omit every unused optional field instead of filling it; unrelated fields are refused. "
-            "remember: needs event_id and text; optional kind; never invent record_id or revision. "
-            "recall: accepts only query/kind/match_mode/limit/max_bytes options. "
-            "correct: needs event_id, record_id, expected_revision_id and NEW replacement text you supply; the text "
-            "need not match the old record. "
-            "forget: needs event_id, record_id, expected_revision_id. "
-            "For both correct and forget, record_id and expected_revision_id must come from a current read of that "
-            "record and match it exactly. "
-            "pending: no extra fields. reconcile: only event_id, the same saved intent, to recover an uncertain write. "
-            "Use stable event IDs for writes. Forget suppresses recall; it is not permanent purge.",
-            "parameters":{"type":"object","additionalProperties":False,"required":["action"],"properties":properties,"oneOf":one_of}}]
+            "Read or update your private Onoes-Mind home. Always send action. Omit unused fields. "
+            "recall: optional query, kind (memory/profile/all), match_mode (any requires query), limit, max_bytes. "
+            "remember: require event_id and text. Optional kind (memory/profile only). "
+            "correct: require event_id, record_id, expected_revision_id and new replacement text. "
+            "forget: require event_id, record_id and expected_revision_id. Suppresses recall without purging. "
+            "For correct and forget, use the exact record_id and expected_revision_id from a current read. "
+            "pending: no other fields. reconcile: require only event_id from the saved intent. "
+            "Use stable event IDs for writes. If uncertain, check pending and reconcile the same event. "
+            "Only a durable receipt confirms a write.",
+            "parameters":{"type":"object","additionalProperties":False,"required":["action"],"properties":properties}}]
 
     def _validated(self, args):
         allowed = {"recall":({"query","kind","limit","max_bytes","match_mode"},set()),

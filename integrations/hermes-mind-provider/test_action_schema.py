@@ -1,15 +1,15 @@
-"""Conformance tests for the per-action oneOf contract of the onoes_memory tool schema.
+"""Portable wire contract for onoes_memory. Conditional rules live in the runtime.
 
 Isolates OnoesMindProvider.get_tool_schemas by AST extraction and exec of that
 single method only, so no provider package, SDK, Windows profile or live client
-is imported. Validation uses the installed jsonschema Draft202012Validator.
+is imported. See test_provider.py for runtime and transport checks.
 """
 import ast
 import json
 import os
 import unittest
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft7Validator, Draft202012Validator
 
 _DEFAULT_SOURCE = os.environ.get("HERMES_MIND_PROVIDER_SOURCE")
 if not _DEFAULT_SOURCE:
@@ -23,7 +23,8 @@ _SOURCE = os.environ.get("HERMES_MIND_PROVIDER_SOURCE") or _DEFAULT_SOURCE
 
 def _load_tool_schema():
     """Compile only the get_tool_schemas method body and call it with no self use."""
-    tree = ast.parse(open(_SOURCE, encoding="utf-8").read(), filename=_SOURCE)
+    with open(_SOURCE, encoding="utf-8") as source:
+        tree = ast.parse(source.read(), filename=_SOURCE)
     method = None
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and node.name == "OnoesMindProvider":
@@ -62,40 +63,30 @@ class TestSchemaShape(unittest.TestCase):
         self.assertEqual(PARAMS["properties"]["action"]["enum"],
             ["recall","remember","correct","forget","pending","reconcile"])
 
-    def test_six_discriminated_branches(self):
-        branches = PARAMS["oneOf"]
-        self.assertEqual(len(branches), 6)
-        discriminators = []
-        for branch in branches:
-            self.assertEqual(branch["type"], "object")
-            self.assertIs(branch["additionalProperties"], False)
-            discriminators.append(branch["properties"]["action"]["const"])
-        self.assertEqual(sorted(discriminators),
-            ["correct","forget","pending","recall","reconcile","remember"])
-        for branch in branches:
-            self.assertIn("action", branch["required"])
+    def test_portable_after_json_round_trip(self):
+        params = json.loads(json.dumps(PARAMS, allow_nan=False))
+        for validator in (Draft7Validator, Draft202012Validator):
+            validator.check_schema(params)
+        self.assertEqual(set(params), {"type", "properties", "additionalProperties", "required"})
+        for name, field in params["properties"].items():
+            # Closed vocabulary also excludes nested schema combinators and type arrays.
+            self.assertIn(field["type"], ("string", "integer"), name)
+            self.assertLessEqual(set(field), {"type", "description", "enum", "minimum",
+                                              "maximum", "minLength", "maxLength"}, name)
+            self.assertTrue(all(isinstance(v, str) for v in field.get("enum", [])))
+        for action in params["properties"]["action"]["enum"]:
+            self.assertIn(action + ":", TOOL["description"])
 
-    def test_branch_property_reuse_and_kind_narrowing(self):
-        by_const = {b["properties"]["action"]["const"]: b for b in PARAMS["oneOf"]}
-        allowed = {"recall": ("query","kind","limit","max_bytes","match_mode"),
-                   "remember": ("event_id","text","kind"),
-                   "correct": ("event_id","record_id","expected_revision_id","text"),
-                   "forget": ("event_id","record_id","expected_revision_id"),
-                   "pending": (),
-                   "reconcile": ("event_id",)}
-        for name, fields in allowed.items():
-            self.assertEqual(set(by_const[name]["properties"]), {"action", *fields})
-        for name in ("query","kind","limit","max_bytes","match_mode"):
-            self.assertEqual(by_const["recall"]["properties"][name], PARAMS["properties"][name])
-        self.assertEqual(by_const["recall"]["properties"]["kind"]["enum"], ["memory","profile","all"])
-        for name in ("event_id","text"):
-            self.assertEqual(by_const["remember"]["properties"][name], PARAMS["properties"][name])
-        self.assertEqual(by_const["remember"]["properties"]["kind"]["enum"], ["memory","profile"])
-        for name in ("correct","forget"):
-            for field in allowed[name]:
-                self.assertEqual(by_const[name]["properties"][field], PARAMS["properties"][field])
-        self.assertEqual(by_const["reconcile"]["properties"]["event_id"],
-                         PARAMS["properties"]["event_id"])
+    def test_invalid_envelope_and_unknown_fields(self):
+        for bad in (None, [], {}, {"event_id":"e"}, {"action":None}, {"action":"purge"},
+                    {"action":"remember "}, {"action":"recall","banana":1}):
+            self.assertTrue(errors(bad))
+
+    def test_action_rules_are_intentionally_runtime_only(self):
+        # The wire grammar cannot express these conditional constraints portably.
+        for args in ({"action":"remember"}, {"action":"recall","match_mode":"any"},
+                     {"action":"pending","limit":1}):
+            self.assertEqual(errors(args), [])
 
 
 class TestValidPayloads(unittest.TestCase):
@@ -146,76 +137,6 @@ class TestValidPayloads(unittest.TestCase):
         self.assertValid({"action": "recall", "query": "q" * 512})
         self.assertValid({"action": "forget", "event_id": "e", "record_id": "r",
                           "expected_revision_id": 9007199254740991})
-
-
-class TestRejectedPayloads(unittest.TestCase):
-    def assertInvalid(self, instance):
-        self.assertTrue(errors(instance), json.dumps(instance))
-
-    def assertValid(self, instance):
-        self.assertEqual(errors(instance), [], json.dumps(instance))
-
-    def test_required_field_removal_per_action(self):
-        self.assertInvalid({"action": "remember", "event_id": "evt-1"})
-        self.assertInvalid({"action": "remember", "text": "note"})
-        self.assertInvalid({"action": "correct", "event_id": "evt-2", "record_id": "rec-9",
-                            "expected_revision_id": 3})
-        self.assertInvalid({"action": "correct", "event_id": "evt-2", "record_id": "rec-9", "text": "t"})
-        self.assertInvalid({"action": "correct", "event_id": "evt-2", "text": "t"})
-        self.assertInvalid({"action": "forget", "event_id": "evt-3", "record_id": "rec-9"})
-        self.assertInvalid({"action": "forget", "event_id": "evt-3", "expected_revision_id": 3})
-        self.assertInvalid({"action": "forget", "event_id": "evt-3"})
-        self.assertInvalid({"action": "reconcile"})
-
-    def test_missing_action(self):
-        self.assertInvalid({"event_id": "evt-1", "text": "note"})
-
-    def test_observed_defect_remember_with_limit_alone(self):
-        # Real invalid call: remember plus limit (description-only fix did not stop this).
-        self.assertInvalid({"action": "remember", "event_id": "evt-1", "text": "note", "limit": 5})
-
-    def test_observed_defect_remember_with_four_unrelated_fields(self):
-        # Real regression shape (prior4-extra): remember plus record_id,
-        # expected_revision_id, limit and max_bytes.
-        self.assertInvalid({"action": "remember", "event_id": "evt-1", "text": "note",
-                            "record_id": "rec-9", "expected_revision_id": 3, "limit": 5,
-                            "max_bytes": 4096})
-
-    def test_pending_rejects_extra_field(self):
-        self.assertInvalid({"action": "pending", "query": "x"})
-        self.assertInvalid({"action": "pending", "event_id": "evt-1"})
-
-    def test_cross_action_extras_rejected(self):
-        self.assertInvalid({"action": "recall", "text": "note"})
-        self.assertInvalid({"action": "recall", "event_id": "evt-1"})
-        self.assertInvalid({"action": "recall", "record_id": "rec-9"})
-        self.assertInvalid({"action": "remember", "event_id": "evt-1", "text": "note",
-                            "record_id": "rec-9"})
-        self.assertInvalid({"action": "remember", "event_id": "evt-1", "text": "note",
-                            "expected_revision_id": 3})
-        self.assertInvalid({"action": "correct", "event_id": "evt-2", "record_id": "rec-9",
-                            "expected_revision_id": 3, "text": "t", "match_mode": "any"})
-        self.assertInvalid({"action": "reconcile", "event_id": "evt-4", "text": "t"})
-
-    def test_unknown_action_and_unknown_field(self):
-        self.assertInvalid({"action": "purge"})
-        self.assertInvalid({"action": "remember ", "event_id": "evt-1", "text": "note"})
-        self.assertInvalid({"action": "recall", "banana": "yellow"})
-        self.assertInvalid({"action": "remember", "event_id": "evt-1", "text": "note", "banana": 1})
-        self.assertInvalid({})
-
-    def test_kind_all_allowed_for_recall_but_not_remember(self):
-        self.assertValid({"action": "recall", "kind": "all"})
-        self.assertInvalid({"action": "remember", "event_id": "evt-1", "text": "note", "kind": "all"})
-        self.assertInvalid({"action": "remember", "event_id": "evt-1", "text": "note", "kind": "everything"})
-
-
-class TestRecallQueryDependency(unittest.TestCase):
-    def test_any_needs_query_but_all_can_omit_query(self):
-        self.assertTrue(errors({"action":"recall","match_mode":"any"}))
-        self.assertEqual(errors({"action":"recall","match_mode":"any","query":"marker"}), [])
-        self.assertEqual(errors({"action":"recall","match_mode":"all"}), [])
-        self.assertEqual(errors({"action":"recall"}), [])
 
 
 if __name__ == "__main__":
