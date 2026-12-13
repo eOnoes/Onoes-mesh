@@ -92,17 +92,20 @@ def test_real_native_loader_manager_prefetch_correct_forget_and_no_raw_ingestion
         try:
             assert manager.has_tool('onoes_memory')
             assert call(manager, 'remember', event_id='native-start', kind='profile', text='Workshop oldmarker')['ok']
-            assert 'oldmarker' in manager.prefetch_all('Workshop')
+            before = len(tls_home[2]['requests'])
+            assert manager.prefetch_all('Workshop') == ''
+            assert manager.describe_recall() == ''
+            assert len(tls_home[2]['requests']) == before
             row, = call(manager,'recall',query='workshop')['result']['records']
-            assert row['provenance']
+            assert row['provenance'] and 'oldmarker' in json.dumps(row)
             assert call(manager,'correct',event_id='native-correct',record_id=row['record_id'],
                 expected_revision_id=row['revision_id'],text='Workshop newmarker')['ok']
-            result = manager.prefetch_all('Workshop')
+            result = json.dumps(call(manager,'recall',query='workshop')['result']['records'])
             assert 'newmarker' in result and 'oldmarker' not in result
             row, = call(manager,'recall',query='newmarker')['result']['records']
             assert call(manager,'forget',event_id='native-forget',record_id=row['record_id'],
                 expected_revision_id=row['revision_id'])['ok']
-            assert 'newmarker' not in manager.prefetch_all('Workshop')
+            assert call(manager,'recall',query='workshop')['result']['records'] == []
             before = writer.db.total_changes
             provider.sync_turn('raw unselected conversation','unselected reply',session_id='synthetic')
             assert writer.db.total_changes == before
@@ -195,7 +198,7 @@ def test_existing_instance_cannot_follow_a_different_hermes_home(profile,tls_hom
             other.mkdir(mode=0o700)
             with scope(other):
                 assert not json.loads(provider.handle_tool_call('onoes_memory', {'action':'recall'}))['ok']
-                assert 'unavailable' in provider.prefetch('anything')
+                assert provider.prefetch('anything') == ''
                 assert proxy['requests'] == []
         finally:
             manager.shutdown_all()

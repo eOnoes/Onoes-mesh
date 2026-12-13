@@ -11,10 +11,10 @@ The existing shared-project MCP reader remains independent.
   store/agent home. No model-supplied agent, scope, store, or credential choices.
 - Selected memory and personality/profile facts use `onoes_memory`. There is no
   automatic raw transcript ingestion, native-memory import, or second memory DB.
-- Every meaningful turn reads current private profile facts and matching memory.
-  It selects up to eight literal keywords from conversational wording, removes
-  filler/duplicates, and ranks alternative matches inside that private home.
-  Query selection is bounded to 512 characters. Explicit tool recall retains
+- Recall is on demand. Ordinary turns return an empty prefetch with no Mind
+  request, context injection or recall badge, even if the reader is offline.
+  Use onoes_memory with action recall for saved facts when relevant.
+  Explicit tool recall retains
   ALL-term matching by default; `match_mode: "any"` opts into alternatives.
   Results carry canonical record/revision/provenance and snapshot IDs, are bounded
   whole entries, and are reference data. Corrections and forget are visible on

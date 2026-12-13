@@ -242,16 +242,16 @@ def test_real_loader_manager_selected_fact_correction_forget_and_no_transcript_i
         saved = call(manager,"remember",event_id="initial",text="Lighthouse oldmarker",kind="profile")
         assert saved["ok"] and saved["receipt"]["durable"]
         context = manager.prefetch_all("lighthouse")
-        assert "oldmarker" in context and provider.recall_status().count == 1
+        assert context == "" and provider.recall_status() is None
         row, = call(manager,"recall",query="lighthouse")["result"]["records"]
         assert call(manager,"correct",event_id="updated",record_id=row["record_id"],
             expected_revision_id=row["revision_id"],text="Lighthouse newmarker")["ok"]
-        context = manager.prefetch_all("lighthouse")
+        context = json.dumps(call(manager,"recall",query="lighthouse")["result"]["records"])
         assert "newmarker" in context and "oldmarker" not in context
         row, = call(manager,"recall",query="lighthouse")["result"]["records"]
         assert call(manager,"forget",event_id="forgotten",record_id=row["record_id"],
             expected_revision_id=row["revision_id"])["ok"]
-        assert "newmarker" not in manager.prefetch_all("lighthouse")
+        assert call(manager,"recall",query="lighthouse")["result"]["records"] == []
         before = writer.db.total_changes
         provider.sync_turn("raw transcript unselected", "agent answer unselected",session_id="fixture")
         assert writer.db.total_changes == before
@@ -347,7 +347,7 @@ def test_profile_edit_revokes_existing_instance_and_native_flags_prevent_fallbac
             before = writer.db.total_changes
             assert not provider.is_available()
             assert not call(manager,"remember",event_id="native-flag",text="not written")["ok"]
-            assert "unavailable" in provider.prefetch("longprivate") and writer.db.total_changes == before
+            assert provider.prefetch("longprivate") == "" and not call(manager,"recall",query="longprivate")["ok"] and writer.db.total_changes == before
         finally:config_path.write_bytes(original);manager.shutdown_all()
 
 
@@ -423,7 +423,32 @@ def test_callers_cannot_select_another_home_or_store(fixture,field):
         manager.shutdown_all()
 
 
-def test_natural_question_recall_and_current_edits_need_no_manual_keyword_search(fixture):
+def test_ordinary_turns_do_not_read_private_data_or_require_the_service(fixture, monkeypatch):
+    _,_,profiles=fixture
+    with scope(profiles["nims"]["home"]):
+        provider,manager=loaded(profiles["nims"])
+        try:
+            attempts = []
+            def blocked(*args, **kwargs):
+                attempts.append(args)
+                raise OSError("offline")
+            monkeypatch.setattr(provider._client, "call", blocked)
+            for query in ("Build the next step", "Build the next step", "Remember the GPU covers?"):
+                assert manager.prefetch_all(query) == ""
+                assert manager.describe_recall() == ""
+            assert attempts == []
+            prompt = manager.build_system_prompt()
+            assert "only when" in prompt and "before reporting progress or state the blocker" in prompt
+            assert "oldmarker" not in prompt and "onoes-mind-context/v1" not in prompt
+            assert manager.has_tool("onoes_memory")
+            assert not call(manager,"recall",query="covers")["ok"]
+            assert len(attempts) == 1
+            assert manager.prefetch_all("Continue") == ""
+            assert len(attempts) == 1
+        finally:manager.shutdown_all()
+
+
+def test_explicit_keyword_recall_and_current_edits(fixture):
     _,_,profiles=fixture
     with scope(profiles["nims"]["home"]):
         provider,manager=loaded(profiles["nims"])
@@ -431,23 +456,18 @@ def test_natural_question_recall_and_current_edits_need_no_manual_keyword_search
             saved=call(manager,"remember",event_id="natural-cover",text="GPU covers use removable armor around a black frame. Fit oldmarker.")
             assert saved["ok"]
             question="Hey Echo, what did Eddie want for the GPU covers?"
-            assert "oldmarker" in manager.prefetch_all(question)
+            assert manager.prefetch_all(question) == ""
             row,=call(manager,"recall",query="gpu covers")["result"]["records"]
+            assert "oldmarker" in json.dumps(row)
             assert call(manager,"correct",event_id="natural-cover-corrected",record_id=row["record_id"],
                 expected_revision_id=row["revision_id"],text="GPU covers use removable armor around a black frame. Fit newmarker.")["ok"]
-            context=manager.prefetch_all(question)
+            context=json.dumps(call(manager,"recall",query="gpu covers")["result"]["records"])
             assert "newmarker" in context and "oldmarker" not in context
             assert call(manager,"recall",query="covers absentword")["result"]["records"] == []
             row,=call(manager,"recall",query="covers absentword",match_mode="any")["result"]["records"]
             assert call(manager,"forget",event_id="natural-cover-forgotten",record_id=row["record_id"],
                 expected_revision_id=row["revision_id"])["ok"]
-            assert "newmarker" not in manager.prefetch_all(question)
-            module=sys.modules[provider.__module__]
-            assert module.recall_terms("Hey, can you please remind me?") == ""
-            terms=module.recall_terms("GPU gpu 3D covers black armor panels clips keyed removable alpha beta gamma")
-            assert len(terms.split()) == 8 and terms.split().count("gpu") == 1 and "3d" in terms.split()
-            assert len(module.recall_terms(" ".join(chr(97+i)*64 for i in range(8)))) <= 512
-            assert module.recall_terms("--- ---") == ""
+            assert call(manager,"recall",query="gpu covers")["result"]["records"] == []
         finally:manager.shutdown_all()
 
 
@@ -471,7 +491,7 @@ def test_imported_curated_context_comes_from_mind_after_native_files_retire(fixt
         for iteration in range(2):
             _,manager=loaded(profile)
             try:
-                context=manager.prefetch_all("Where are we now?")
+                context=json.dumps(call(manager,"recall",kind="profile")["result"]["records"])
                 assert all(text in context for text in files.values())
                 assert "hermes-curated-bootstrap:nims:v1" in context
                 assert not call(manager,"import")["ok"]
@@ -481,7 +501,7 @@ def test_imported_curated_context_comes_from_mind_after_native_files_retire(fixt
             row,=call(manager,"recall",query="concise handoff")["result"]["records"]
             assert call(manager,"correct",event_id="curated-current-edit",record_id=row["record_id"],
                 expected_revision_id=row["revision_id"],text="Current preference: clear short summaries.")["ok"]
-            context=manager.prefetch_all("Where are we now?")
+            context=json.dumps(call(manager,"recall",kind="profile")["result"]["records"])
             assert "Current preference: clear short summaries." in context
             assert "removable armor stays on a black frame" not in context
         finally:manager.shutdown_all()
@@ -491,10 +511,10 @@ def test_unavailable_transport_never_serves_old_memory(fixture):
     _,server,profiles = fixture
     with scope(profiles["deep"]["home"]):
         provider,manager = loaded(profiles["deep"])
-        assert "Deepprivate" in manager.prefetch_all("deepprivate")
+        assert "Deepprivate" in json.dumps(call(manager,"recall",query="deepprivate")["result"])
         server.close()
         result = manager.prefetch_all("deepprivate")
-        assert "unavailable" in result and "Deepprivate" not in result
+        assert result == "" and manager.describe_recall() == ""
         assert provider.recall_status() is None
         assert not call(manager,"recall",query="deepprivate")["ok"]
         manager.shutdown_all()

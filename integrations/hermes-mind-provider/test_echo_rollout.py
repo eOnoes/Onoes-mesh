@@ -150,13 +150,14 @@ class EchoRolloutTests(unittest.TestCase):
             for iteration in range(2):
                 _,manager=loaded({'home':home})
                 try:
-                    context=manager.prefetch_all('What should I know?')
+                    self.assertEqual(manager.prefetch_all('What should I know?'), '')
+                    context=json.dumps(call(manager,'recall',kind='profile')['result']['records'])
                     self.assertTrue(all(raw.decode() in context for raw in original_files.values()))
                     self.assertIn(prepared.event_id,context)
                     if iteration==0:
                         saved=call(manager,'remember',event_id='echo-rollout-marker',text='Selected fact: example latch is keyed.')
                         self.assertTrue(saved['ok'])
-                    self.assertIn('example latch is keyed',manager.prefetch_all('What about the example latch?'))
+                    self.assertIn('example latch is keyed',json.dumps(call(manager,'recall',query='example latch')['result']['records']))
                 finally:manager.shutdown_all()
                 if iteration==0:
                     self.stop(child);self.observe('fresh_hermes_session_reads_canonical_bootstrap_and_new_fact')
