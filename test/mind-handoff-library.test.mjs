@@ -15,9 +15,9 @@ class Element {
 const all=root=>[root,...root.children.flatMap(all)];
 const row=(id='a',doc={})=>({record_id:id,revision_id:73,project_id:'onoes-mesh',kind:'project_fact',source_class:'agent_handoff',claim:JSON.stringify({schema:'onoes-handoff/v1',author:'nims',handoff_id:'nims/'+id,project_id:'onoes-mesh',revision:166,next_action:'Continue the library',...doc}),provenance:[{type:'handoff',ref:'fixture:read-only',content_hash:'source-hash'}]});
 const page=(records=[row()],next_cursor=null)=>({schema:'onoes-mind-handoff-catalog/v1',source:'canonical_ledger',requestId:'fixture',observedAt:'2026-12-04T20:00:00Z',records,next_cursor});
-function fixture(reply=async()=>page()){
+function fixture(reply=async()=>page(),copyText){
  const root=new Element(),kept=new Element('aside');kept.textContent='EXISTING MEMORY VIEW';root.append(kept);const calls=[];
- const view=createHandoffLibrary({root,doc:{createElement:tag=>new Element(tag)},request:async(...args)=>{calls.push(args);return reply(...args);}});
+ const view=createHandoffLibrary({root,copyText,doc:{createElement:tag=>new Element(tag)},request:async(...args)=>{calls.push(args);return reply(...args);}});
  const find=text=>all(root).find(n=>n.tag==='button'&&n.textContent===text);
  return {root,kept,view,calls,load:find('Load shared handoffs'),more:find('Load more handoffs'),search:all(root).find(n=>n.tag==='input'),status:all(root).find(n=>n.getAttribute('role')==='status'),detail:all(root).find(n=>n.tag==='article'),list:all(root).find(n=>n.tag==='ul')};
 }
@@ -25,7 +25,7 @@ const openFirst=f=>all(f.list).find(n=>n.tag==='button')?.emit('click');
 test('library preserves existing screen and never reads without an explicit click',async()=>{const f=fixture();assert.equal(f.root.children[0],f.kept);assert.equal(f.load.disabled,true);assert.equal(f.calls.length,0);f.view.setAvailable(true);assert.equal(f.calls.length,0);f.search.value='nims';await f.search.emit('input');assert.equal(f.calls.length,0);await f.load.emit('click');assert.equal(f.calls.length,1);assert.deepEqual(f.calls[0],['/api/mind/handoffs',{method:'POST',body:JSON.stringify({limit:8,after:null})}]);});
 test('library shows named authors, revision and safe source details',async()=>{const f=fixture();f.view.setAvailable(true);await f.load.emit('click');assert.match(f.list.textContent,/nims.*onoes-mesh.*revision 166/);openFirst(f);assert.equal(f.detail.hidden,false);for(const value of ['nims/a','Author: nims','Document revision: 166','Record revision: 73','Continue the library','fixture:read-only','source-hash','Snapshot only'])assert.ok(f.detail.textContent.includes(value),value);assert.equal(f.calls.length,1);});
 test('untrusted handoff fields remain text, not markup or links',async()=>{const attack='<img src=x onerror=alert(1)>';const f=fixture(async()=>page([row('a',{next_action:attack,handoff_id:attack})]));f.view.setAvailable(true);await f.load.emit('click');openFirst(f);assert.ok(f.detail.textContent.includes(attack));assert.equal(all(f.root).some(n=>['img','script','a'].includes(n.tag)),false);});
-test('filter searches only loaded summaries without another network request',async()=>{const f=fixture(async()=>page([row('a'),row('b',{author:'echo',next_action:'Copper fixture'})]));f.view.setAvailable(true);await f.load.emit('click');f.search.value='COPPER';await f.search.emit('input');assert.match(f.list.textContent,/echo/);assert.doesNotMatch(f.list.textContent,/nims/);f.search.value='not present';await f.search.emit('input');assert.match(f.list.textContent,/No matching loaded handoffs/);assert.equal(f.calls.length,1);});
+test('filter searches only loaded summaries without another network request',async()=>{const f=fixture(async()=>page([row('a'),row('b',{author:'echo',handoff_id:'echo/b',next_action:'Copper fixture'})]));f.view.setAvailable(true);await f.load.emit('click');f.search.value='COPPER';await f.search.emit('input');assert.match(f.list.textContent,/echo/);assert.doesNotMatch(f.list.textContent,/nims/);f.search.value='not present';await f.search.emit('input');assert.match(f.list.textContent,/No matching loaded handoffs/);assert.equal(f.calls.length,1);});
 test('pagination uses verified raw cursor and stops at the terminal page',async()=>{let n=0;const f=fixture(async()=>++n===1?page([row('a')],'a'):page([row('b')],null));f.view.setAvailable(true);await f.load.emit('click');assert.equal(f.more.hidden,false);await f.more.emit('click');assert.deepEqual(JSON.parse(f.calls[1][1].body),{limit:8,after:'a'});assert.match(f.list.textContent,/nims/);assert.equal(f.list.children.length,2);assert.equal(f.more.hidden,true);});
 test('malformed documents are omitted but valid raw cursor still advances',async()=>{const f=fixture(async()=>page([{...row('a'),claim:'not JSON'}],'a'));f.view.setAvailable(true);await f.load.emit('click');assert.equal(all(f.list).filter(n=>n.tag==='button').length,0);assert.match(f.status.textContent,/1 malformed/);assert.equal(f.more.hidden,false);});
 test('empty successful catalog is distinct from failure',async()=>{const f=fixture(async()=>page([]));f.view.setAvailable(true);await f.load.emit('click');assert.match(f.root.textContent,/No shared handoffs found/);assert.doesNotMatch(f.status.textContent,/unavailable/);assert.equal(f.more.hidden,true);});
@@ -41,3 +41,70 @@ test('raw row cap also bounds pages of malformed documents',async()=>{let pageNo
 test('absent root is a harmless no-op',()=>{const view=createHandoffLibrary({root:null});assert.doesNotThrow(()=>{view.setAvailable(true);view.clear();});});
 test('reaching the paging cap still permits a fresh Load',async()=>{let counter=0;const f=fixture(async()=>{const rows=Array.from({length:8},()=>row(String(++counter).padStart(4,'0')));return page(rows,rows.at(-1).record_id);});f.view.setAvailable(true);await f.load.emit('click');for(let i=1;i<20;i++)await f.more.emit('click');assert.equal(f.calls.length,20);await f.load.emit('click');assert.equal(f.calls.length,21);assert.equal(JSON.parse(f.calls[20][1].body).after,null);assert.equal(f.list.children.length,8);});
 test('actual Mind workspace wires one library and clears it with the parent session',async()=>{const root=new Element(),calls=[];const view=createMindWorkspace({root,doc:{createElement:tag=>new Element(tag)},openTask(){},request:async(...args)=>{calls.push(args);return page();}});assert.equal(root.children.length,3);assert.match(root.children[0].textContent,/Onoes-Mind memory/);assert.equal(root.children[1].tag,'details');assert.match(root.children[2].textContent,/Shared handoff library/);view.setAvailable(true);assert.equal(calls.length,0);const load=all(root).find(n=>n.tag==='button'&&n.textContent==='Load shared handoffs');await load.emit('click');assert.match(root.children[2].textContent,/revision 166/);view.clear();assert.doesNotMatch(root.children[2].textContent,/revision 166/);assert.equal(load.disabled,true);});
+
+const selected = (key='sample-guide-20300102') => {
+ const handoff_id='nims/onoes-mesh/'+key;
+ return {...row(key,{handoff_id,next_action:'Never copy these instructions'}),
+   provenance:[{type:'agent_handoff',ref:'handoff:'+handoff_id+'@166',content_hash:'source-hash'}]};
+};
+const copyButton=f=>all(f.detail).find(n=>n.tag==='button' && n.textContent==='Copy search words');
+
+test('same project, author and revision still display distinct, filterable handoff IDs',async()=>{
+ const f=fixture(async()=>page([selected('alpha'),selected('beta')]));
+ f.view.setAvailable(true);await f.load.emit('click');
+ const buttons=all(f.list).filter(n=>n.tag==='button');
+ assert.match(buttons[0].textContent,/onoes-mesh\/alpha/);
+ assert.match(buttons[1].textContent,/onoes-mesh\/beta/);
+ await buttons[0].emit('click');
+ f.search.value='beta';await f.search.emit('input');
+ assert.equal(f.detail.hidden,true);assert.equal(f.detail.textContent,'');
+ await buttons[0].emit('click');
+ assert.equal(f.detail.hidden,true);
+ openFirst(f);assert.match(f.detail.textContent,/onoes-mesh\/beta/);
+ assert.equal(f.calls.length,1);
+});
+
+test('explicit copy gives Echo only search words, never a claim, revision or command',async()=>{
+ const writes=[];
+ const f=fixture(async()=>page([selected()]),async text=>writes.push(text));
+ f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
+ assert.deepEqual(writes,[]);
+ assert.match(f.detail.textContent,/nims onoes-mesh sample-guide-20300102/);
+ await copyButton(f).emit('click');
+ assert.deepEqual(writes,['nims onoes-mesh sample-guide-20300102']);
+ assert.match(f.detail.textContent,/Copied/);assert.equal(f.calls.length,1);
+});
+
+test('copy is offered only for a matching source and simple ID segments',async()=>{
+ for(const item of [
+  selected('invalid words'),selected('alpha\n'),selected('a/b'),selected('www.example.com'),
+  {...selected(),provenance:selected('other').provenance},
+  {...selected(),provenance:[{type:'agent_handoff',ref:'handoff:nims/onoes-mesh/sample-guide-20300102@165'}]},
+  {...selected(),claim:selected().claim.replace('"author":"nims"','"author":"echo"')}
+ ]){
+  const f=fixture(async()=>page([item]));
+  f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
+  assert.equal(copyButton(f),undefined);
+ }
+});
+
+test('clipboard failure keeps words selectable and a cleared view cannot copy or reopen',async()=>{
+ let attempts=0;
+ const f=fixture(async()=>page([selected()]),async()=>{attempts++;throw Error('PRIVATE');});
+ f.view.setAvailable(true);await f.load.emit('click');
+ const old=all(f.list).find(n=>n.tag==='button');await old.emit('click');
+ const copy=copyButton(f);await copy.emit('click');
+ assert.match(f.detail.textContent,/Select/);assert.doesNotMatch(f.detail.textContent,/PRIVATE/);
+ assert.match(f.detail.textContent,/nims onoes-mesh sample-guide-20300102/);
+ f.view.setAvailable(false);f.view.setAvailable(true);await old.emit('click');await copy.emit('click');
+ assert.equal(attempts,1);assert.equal(f.detail.hidden,true);assert.equal(f.detail.textContent,'');
+});
+
+test('late clipboard completion cannot replace a different selection',async()=>{
+ let done;
+ const f=fixture(async()=>page([selected('alpha'),selected('beta')]),()=>new Promise(r=>{done=r;}));
+ f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
+ const pending=copyButton(f).emit('click');
+ await all(f.list).filter(n=>n.tag==='button')[1].emit('click');done();await pending;
+ assert.match(f.detail.textContent,/onoes-mesh\/beta/);assert.doesNotMatch(f.detail.textContent,/Copied|alpha/);
+});

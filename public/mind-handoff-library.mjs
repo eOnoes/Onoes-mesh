@@ -1,6 +1,17 @@
 import { handoffSummary } from './mind-handoff-summary.mjs';
 
-export function createHandoffLibrary({ root, request, doc = globalThis.document }) {
+// Copy only the three search terms. Claims, instructions and source text stay in Mind.
+function searchWords(summary) {
+  const parts = summary.handoffId.split('/');
+  if (parts.length !== 3 || parts[0] !== summary.author || parts[1] !== summary.projectId ||
+      !parts.every(part => /^[a-z0-9][a-z0-9_-]*$/.test(part))) return null;
+  const expected = 'handoff:' + summary.handoffId + '@' + summary.documentRevision;
+  return summary.provenance?.some(p => p.type === 'agent_handoff' && p.ref === expected)
+    ? parts.join(' ') : null;
+}
+
+export function createHandoffLibrary({ root, request, doc = globalThis.document,
+  copyText = text => globalThis.navigator.clipboard.writeText(text) }) {
   if (!root) {
     return { setAvailable() {}, clear() {} };
   }
@@ -15,6 +26,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document 
   let cursor = null;
   let loadedSummaries = [];
   let rawCount = 0;
+  let listVersion = 0;
   let rawIds = new Set();
   let malformedCount = 0;
 
@@ -96,6 +108,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document 
   }
 
   function renderList(filter) {
+    const version = ++listVersion;
     replaceChildren(list);
     const lower = filter.toLowerCase();
     const filtered = lower
@@ -118,7 +131,16 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document 
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.textContent = summary.author + ' \u00b7 ' + summary.projectId + ' \u00b7 revision ' + summary.documentRevision;
-      btn.addEventListener('click', () => openDetail(summary));
+      btn.style.whiteSpace = 'normal';
+      btn.style.overflowWrap = 'anywhere';
+      btn.style.maxWidth = '100%';
+      const id = doc.createElement('span');
+      id.style.display = 'block';
+      id.textContent = summary.handoffId;
+      btn.appendChild(id);
+      btn.addEventListener('click', () => {
+        if (available && !busy && version === listVersion) openDetail(summary);
+      });
       li.appendChild(btn);
       list.appendChild(li);
     }
@@ -130,6 +152,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document 
 
     const h3 = doc.createElement('h3');
     h3.textContent = summary.handoffId;
+    detail.style.overflowWrap = 'anywhere';
     detail.appendChild(h3);
 
     function addPara(label, value) {
@@ -153,6 +176,32 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document 
     naP.style.overflowWrap = 'anywhere';
     detail.appendChild(naP);
 
+    const words = searchWords(summary);
+    if (words) {
+      const terms = doc.createElement('p');
+      terms.style.userSelect = 'all';
+      terms.textContent = words;
+      const copy = doc.createElement('button');
+      copy.type = 'button';
+      copy.textContent = 'Copy search words';
+      const feedback = doc.createElement('p');
+      feedback.setAttribute('role', 'status');
+      feedback.textContent = 'Ask Echo to search shared Mind for these words.';
+      copy.addEventListener('click', async () => {
+        if (!available || detail.firstChild !== h3 || copy.disabled) return;
+        copy.disabled = true;
+        try {
+          await copyText(words);
+          feedback.textContent = 'Copied. Paste the words into your chat when ready.';
+        } catch {
+          feedback.textContent = 'Select the words above and copy them manually.';
+        } finally {
+          copy.disabled = false;
+        }
+      });
+      detail.append(terms, copy, feedback);
+    }
+
     const provHeading = doc.createElement('h4');
     provHeading.textContent = 'Provenance';
     detail.appendChild(provHeading);
@@ -169,6 +218,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document 
     const note = doc.createElement('p');
     note.textContent = 'Snapshot only; use Load to check for updates.';
     detail.appendChild(note);
+    detail.scrollIntoView?.({ block: 'start' });
   }
 
   function validateEnvelope(data) {
@@ -307,6 +357,8 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document 
   moreBtn.addEventListener('click', () => doLoad(cursor));
 
   searchInput.addEventListener('input', () => {
+    replaceChildren(detail);
+    detail.hidden = true;
     renderList(searchInput.value);
   });
 
