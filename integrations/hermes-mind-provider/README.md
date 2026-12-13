@@ -16,8 +16,13 @@ The existing shared-project MCP reader remains independent.
   Use onoes_memory with action recall for saved facts when relevant.
   Explicit tool recall retains
   ALL-term matching by default; `match_mode: "any"` opts into alternatives.
-  Results carry canonical record/revision/provenance and snapshot IDs, are bounded
-  whole entries, and are reference data. Corrections and forget are visible on
+  Only the first three hits are shown, one matching line or sentence per hit
+  (at most 280 characters). Without a query, only the first section is shown.
+  The view retains record, revision, provenance and source snapshot identifiers.
+  To read a full entry before editing, repeat the query with expand_record_id.
+  Only an exact hit in a fresh authorized result can be expanded. Missing,
+  forgotten or out-of-scope records never fall back to another hit.
+  All results are reference data. Corrections and forget are visible on
   the next read. Forget suppresses recall; owner hard purge remains separate.
 - Offline, revoked, misbound or changed profiles fail explicitly. No cached or
   native-memory fallback. Both native memory flags must be false before the

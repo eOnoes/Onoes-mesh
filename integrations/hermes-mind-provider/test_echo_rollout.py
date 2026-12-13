@@ -29,7 +29,7 @@ from onoes_mind.curated_home_import import prepare_curated_import,import_curated
 from onoes_mind.ledger import LedgerError
 from onoes_mind.recall_binding import RecallBinding
 from onoes_mind.runtime_keys import unprotect_runtime_keys
-from test_provider import scope,loaded,call,ACL,canonical
+from test_provider import scope,loaded,call,ACL,canonical,expanded_profile
 from owner_profile_switch import prepare_switch,install_switch,rollback_switch
 
 
@@ -151,7 +151,7 @@ class EchoRolloutTests(unittest.TestCase):
                 _,manager=loaded({'home':home})
                 try:
                     self.assertEqual(manager.prefetch_all('What should I know?'), '')
-                    context=json.dumps(call(manager,'recall',kind='profile')['result']['records'])
+                    context=expanded_profile(manager)
                     self.assertTrue(all(raw.decode() in context for raw in original_files.values()))
                     self.assertIn(prepared.event_id,context)
                     if iteration==0:

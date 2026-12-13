@@ -217,6 +217,9 @@ def test_runtime_action_contract_before_any_io(fixture, monkeypatch):
                 reject({"action":"recall", key:value})
             reject({**write, "text":"sk-" + "x"*48})  # synthetic secret shape
             reject({"action":"recall","match_mode":"any"})
+            reject({**write, "expand_record_id":"abc"})
+            for invalid in (None,False,""," spaced ","a"*129):
+                assert not call(manager,"recall",expand_record_id=invalid)["ok"]
             for valid in ({"action":"recall","match_mode":"all"}, {"action":"recall","kind":"all"}):
                 assert validate(valid) == provider._validated(valid)
             for action in ("purge", "remember ", None, [], 0):
@@ -458,10 +461,12 @@ def test_explicit_keyword_recall_and_current_edits(fixture):
             question="Hey Echo, what did Eddie want for the GPU covers?"
             assert manager.prefetch_all(question) == ""
             row,=call(manager,"recall",query="gpu covers")["result"]["records"]
-            assert "oldmarker" in json.dumps(row)
+            assert row["excerpt"] and "oldmarker" not in row["claim"]
+            full,=call(manager,"recall",query="gpu covers",expand_record_id=row["record_id"])["result"]["records"]
+            assert "oldmarker" in full["claim"] and full["revision_id"]==row["revision_id"]
             assert call(manager,"correct",event_id="natural-cover-corrected",record_id=row["record_id"],
                 expected_revision_id=row["revision_id"],text="GPU covers use removable armor around a black frame. Fit newmarker.")["ok"]
-            context=json.dumps(call(manager,"recall",query="gpu covers")["result"]["records"])
+            context=json.dumps(call(manager,"recall",query="gpu covers",expand_record_id=row["record_id"])["result"]["records"])
             assert "newmarker" in context and "oldmarker" not in context
             assert call(manager,"recall",query="covers absentword")["result"]["records"] == []
             row,=call(manager,"recall",query="covers absentword",match_mode="any")["result"]["records"]
@@ -469,6 +474,18 @@ def test_explicit_keyword_recall_and_current_edits(fixture):
                 expected_revision_id=row["revision_id"])["ok"]
             assert call(manager,"recall",query="gpu covers")["result"]["records"] == []
         finally:manager.shutdown_all()
+
+
+def expanded_profile(manager):
+    preview = call(manager, "recall", kind="profile")["result"]["records"]
+    assert preview
+    rows = []
+    for summary in preview:
+        row, = call(manager, "recall", kind="profile",
+                    expand_record_id=summary["record_id"])["result"]["records"]
+        assert row["record_id"] == summary["record_id"] and not row.get("excerpt")
+        rows.append(row)
+    return json.dumps(rows)
 
 
 def test_imported_curated_context_comes_from_mind_after_native_files_retire(fixture):
@@ -491,7 +508,7 @@ def test_imported_curated_context_comes_from_mind_after_native_files_retire(fixt
         for iteration in range(2):
             _,manager=loaded(profile)
             try:
-                context=json.dumps(call(manager,"recall",kind="profile")["result"]["records"])
+                context=expanded_profile(manager)
                 assert all(text in context for text in files.values())
                 assert "hermes-curated-bootstrap:nims:v1" in context
                 assert not call(manager,"import")["ok"]
@@ -501,9 +518,41 @@ def test_imported_curated_context_comes_from_mind_after_native_files_retire(fixt
             row,=call(manager,"recall",query="concise handoff")["result"]["records"]
             assert call(manager,"correct",event_id="curated-current-edit",record_id=row["record_id"],
                 expected_revision_id=row["revision_id"],text="Current preference: clear short summaries.")["ok"]
-            context=json.dumps(call(manager,"recall",kind="profile")["result"]["records"])
+            context=expanded_profile(manager)
             assert "Current preference: clear short summaries." in context
             assert "removable armor stays on a black frame" not in context
+        finally:manager.shutdown_all()
+
+
+def test_recall_excerpts_are_scoped_current_and_explicitly_expandable(fixture):
+    _,_,profiles = fixture
+    with scope(profiles["nims"]["home"]):
+        provider,manager = loaded(profiles["nims"])
+        try:
+            text = "Above unrelated.\n" + "a"*900 + " gearcheck 14 teeth.\nBelow unrelated."
+            for i in range(4):
+                assert call(manager,"remember",event_id=f"gear-{i}",text=text+str(i))["ok"]
+            args = {"query":"gearcheck"}
+            assert not call(manager,"recall",expand_record_id=" invalid",**args)["ok"]
+            view = call(manager,"recall",**args)["result"]
+            assert len(view["records"]) == 3 and view["truncated"] and view["source_snapshot_id"]
+            for row in view["records"]:
+                assert row["excerpt"] and "gearcheck 14 teeth" in row["claim"]
+                assert len(row["claim"]) <= 280 and "unrelated" not in row["claim"]
+                assert row["revision_id"] and row["provenance"]
+            row = view["records"][0]
+            args["expand_record_id"] = row["record_id"]
+            full, = call(manager,"recall",**args)["result"]["records"]
+            assert full["claim"].startswith(text) and "excerpt" not in full
+            with scope(profiles["deep"]["home"]):
+                _,other = loaded(profiles["deep"])
+                try:
+                    assert not call(other,"recall",**args)["ok"]
+                finally:other.shutdown_all()
+            assert not call(manager,"recall",query="unmatchedxyz",expand_record_id=row["record_id"])["ok"]
+            assert call(manager,"forget",event_id="gear-forget",record_id=row["record_id"],
+                        expected_revision_id=row["revision_id"])["ok"]
+            assert not call(manager,"recall",**args)["ok"]
         finally:manager.shutdown_all()
 
 

@@ -98,6 +98,9 @@ def test_real_native_loader_manager_prefetch_correct_forget_and_no_raw_ingestion
             assert len(tls_home[2]['requests']) == before
             row, = call(manager,'recall',query='workshop')['result']['records']
             assert row['provenance'] and 'oldmarker' in json.dumps(row)
+            expanded, = call(manager,'recall',query='workshop',expand_record_id=row['record_id'])['result']['records']
+            assert row == expanded
+            assert not call(manager,'recall',query='workshop',expand_record_id=' bad')['ok']
             assert call(manager,'correct',event_id='native-correct',record_id=row['record_id'],
                 expected_revision_id=row['revision_id'],text='Workshop newmarker')['ok']
             result = json.dumps(call(manager,'recall',query='workshop')['result']['records'])

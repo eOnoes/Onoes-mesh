@@ -81,6 +81,8 @@ class PortableOnoesMindProvider(OnoesMindProvider):
         try:
             self._guard(kwargs.get('hermes_home'))
             require(tool_name == 'onoes_memory')
+            if isinstance(args, dict) and args.get("action") == "recall":
+                return self._recall(args, self._session.call)
             return wire(self._session.call(args))
         except Exception:
             return wire({'ok':False,'code':'invalid_or_unavailable_profile_request'})

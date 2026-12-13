@@ -58,7 +58,7 @@ class TestSchemaShape(unittest.TestCase):
         self.assertIs(PARAMS["additionalProperties"], False)
         self.assertEqual(PARAMS["required"], ["action"])
         self.assertEqual(set(PARAMS["properties"]),
-            {"action","query","match_mode","kind","text","event_id","record_id",
+            {"action","query","match_mode","kind","text","event_id","record_id","expand_record_id",
              "expected_revision_id","limit","max_bytes"})
         self.assertEqual(PARAMS["properties"]["action"]["enum"],
             ["recall","remember","correct","forget","pending","reconcile"])
