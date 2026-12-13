@@ -52,3 +52,115 @@ test('read-only mode never posts a send or create even through state methods',as
  const f=fixture({readOnly:true});await f.ready();f.core.setDraft('Denied');f.core.startNew();f.core.setNewText('Denied');await f.core.send();await f.core.create();
  assert.equal(f.requests.some(r=>r.route.endsWith('/send')||r.route.endsWith('/new')),false);
 });
+
+function lostReceiptFixture() {
+  const receipts = [];
+  const f = fixture({send: async (path, body) => {
+    if (path.endsWith('/receipt')) {
+      const receipt = receipts.find(item => item.requestId === body.requestId);
+      return {receipt};
+    }
+    const isNew = path.endsWith('/new');
+    const fields = isNew ? ['new', projectId, body.title, body.text] : ['send', id, body.text];
+    receipts.push({requestId:body.requestId, kind:fields[0], targetId:fields[1],
+      payloadHash:await hash(fields), state:'accepted'});
+    throw Error('Synthetic lost response');
+  }});
+  return {...f, receipts};
+}
+
+test('Refresh retires only the unchanged draft when its exact receipt is accepted', async () => {
+  const f = lostReceiptFixture();
+  await f.ready();
+  f.core.setDraft('First');
+  await f.core.send();
+  assert.equal(f.core.state().draft, 'First');
+  await f.core.catalog();
+  assert.equal(f.core.state().draft, '');
+  assert.equal(f.core.state().canSend, false);
+  assert.equal(f.saved.getItem(NIMS_RECEIPTS), '[]');
+  await f.core.send();
+  assert.equal(f.receipts.length, 1);
+});
+
+test('a later edit, even back to the same words, is a fresh draft', async () => {
+  const f = lostReceiptFixture();
+  await f.ready();
+  f.core.setDraft('First');
+  await f.core.send();
+  f.core.setDraft('Second');
+  f.core.setDraft('First');
+  await f.core.catalog();
+  assert.equal(f.core.state().draft, 'First');
+  assert.equal(f.core.state().canSend, true);
+  assert.equal(f.receipts.length, 1);
+});
+
+test('an earlier acceptance cannot retire a later unresolved send or a rejected draft', async () => {
+  const f = lostReceiptFixture();
+  await f.ready();
+  for (const text of ['First', 'Second']) {
+    f.core.setDraft(text);
+    await f.core.send();
+  }
+  f.receipts[1].state = 'unconfirmed';
+  await f.core.catalog();
+  assert.equal(f.core.state().draft, 'Second');
+  assert.equal(JSON.parse(f.saved.getItem(NIMS_RECEIPTS)).length, 1);
+  f.receipts[1].state = 'not_sent';
+  await f.core.catalog();
+  assert.equal(f.core.state().draft, 'Second');
+  assert.equal(f.saved.getItem(NIMS_RECEIPTS), '[]');
+});
+
+test('mismatched receipt cannot clear a draft and a later exact match can', async () => {
+  const f = lostReceiptFixture();
+  await f.ready();
+  f.core.setDraft('Check metadata');
+  await f.core.send();
+  const digest = f.receipts[0].payloadHash;
+  f.receipts[0].payloadHash = '0'.repeat(64);
+  await f.core.catalog();
+  assert.equal(f.core.state().draft, 'Check metadata');
+  assert.equal(JSON.parse(f.saved.getItem(NIMS_RECEIPTS)).length, 1);
+  f.receipts[0].payloadHash = digest;
+  await f.core.catalog();
+  assert.equal(f.core.state().draft, '');
+});
+
+test('recovered New chat clears the submitted form only, preserving the conversation', async () => {
+  const f = lostReceiptFixture();
+  await f.ready();
+  f.core.setDraft('Existing');
+  f.core.startNew();
+  f.core.setNewTitle('Plan');
+  f.core.setNewText('Make a plan');
+  await f.core.create();
+  await f.core.catalog();
+  assert.equal(f.core.state().newChat, false);
+  assert.equal(f.core.state().newText, '');
+  assert.equal(f.core.state().title, '');
+  assert.equal(f.core.state().draft, 'Existing');
+  assert.equal(f.receipts.length, 1);
+});
+
+test('edits and cancellation detach a new chat form from a previous receipt', async () => {
+  for (const change of ['title','text','cancel']) {
+    const f = lostReceiptFixture();
+    await f.ready();
+    f.core.startNew();
+    f.core.setNewText('Start here');
+    await f.core.create();
+    if (change === 'title') f.core.setNewTitle('Later');
+    if (change === 'text') f.core.setNewText('Another');
+    if (change === 'cancel') {
+      f.core.cancelNew();
+      f.core.startNew();
+      f.core.setNewText('Start here');
+    }
+    await f.core.catalog();
+    assert.equal(f.core.state().newChat, true);
+    assert.equal(f.core.state().newText, change === 'text' ? 'Another' : 'Start here');
+    assert.equal(f.core.state().title, change === 'title' ? 'Later' : '');
+  }
+});

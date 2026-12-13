@@ -6,6 +6,9 @@ export function createNimsSendState({request,getContext,onChange=()=>{},onAccept
   if(!storage){const memory=new Map();storage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};}
   let epoch=0,enabled=false,writing=false,blocked=false,newChat=false,title='',newText='',note='';
   const drafts=new Map(),pending=new Map(),queued=new Map();
+  // In-memory only. An edit detaches its composer even if the words later match again.
+  const submitted = new Map();
+  const composerKey = meta => meta.kind === 'new' ? 'new' : meta.targetId;
   function save(){const raw=JSON.stringify([...pending.values()]);storage.setItem(NIMS_RECEIPTS,raw);if(storage.getItem(NIMS_RECEIPTS)!==raw)throw Error('Browser send receipt could not be saved.');}
   function restore(){
     try{
@@ -25,6 +28,14 @@ export function createNimsSendState({request,getContext,onChange=()=>{},onAccept
   function finish(receipt,meta){
     if(!receipt||receipt.requestId!==meta.requestId||receipt.kind!==meta.kind||receipt.targetId!==meta.targetId||receipt.payloadHash!==meta.hash)throw Error('Send receipt did not match the selected request.');
     if(receipt.state==='accepted'||receipt.state==='not_sent'){
+      const key = composerKey(meta);
+      if (submitted.get(key) === meta.requestId) {
+        submitted.delete(key);
+        if (receipt.state === 'accepted') {
+          if (meta.kind === 'send') drafts.delete(meta.targetId);
+          else { newChat=false; title=''; newText=''; }
+        }
+      }
       pending.delete(meta.requestId);
       try{save();}catch{blocked=true;note='The request was checked, but browser receipt cleanup failed. Reconnect before sending again.';}
     }
@@ -45,13 +56,13 @@ export function createNimsSendState({request,getContext,onChange=()=>{},onAccept
       try{save();}catch{blocked=true;throw Error('Browser send receipt could not be saved. Nothing was sent.');}
       const baseline=new Set(c.nativeMessages.map(m=>m.id));
       const body=kind==='send'?{requestId:meta.requestId,threadId:targetId,text}:{requestId:meta.requestId,projectId:targetId,title:chatTitle,text};
+      submitted.set(composerKey(meta),meta.requestId);
       invoked=true;
       const result=await request('/api/relay/codex/'+(kind==='send'?'send':'new'),{method:'POST',body:JSON.stringify(body)});
       if(!active(token))return;
       const outcome=finish(result.receipt,meta);
       if(outcome==='accepted'){
-        if(kind==='send'){drafts.delete(targetId);queued.set(meta.requestId,{targetId,baseline,id:'queued-'+meta.requestId,role:'user',text,queued:true});}
-        else{newChat=false;title='';newText='';}
+        if(kind==='send')queued.set(meta.requestId,{targetId,baseline,id:'queued-'+meta.requestId,role:'user',text,queued:true});
         note=kind==='send'?'Accepted by Codex. Its reply may still be pending.':result.receipt.nativeThreadId?'New chat accepted by Codex.':'Codex is setting up the chat. Refresh conversations shortly.';
       }else note=outcome==='not_sent'?'Nothing was sent. Reconnect, then choose Send when ready.':'Delivery is not confirmed. Your draft is kept; checking again never resends this request.';
       writing=false;onChange();
@@ -63,12 +74,12 @@ export function createNimsSendState({request,getContext,onChange=()=>{},onAccept
     state,
     queuedMessages(){const id=getContext().selected?.id;return [...queued.values()].filter(q=>q.targetId===id).map(({baseline,targetId,...message})=>message);},
     synchronize(messages){for(const [id,q] of queued)if(q.targetId===getContext().selected?.id&&messages.some(m=>m.role==='user'&&m.text===q.text&&!q.baseline.has(m.id)))queued.delete(id);},
-    setAvailable(value){if(enabled===value)return;enabled=value;++epoch;writing=false;if(value)restore();else{drafts.clear();queued.clear();pending.clear();newChat=false;title='';newText='';note='';blocked=false;}onChange();},
-    setDraft(value){const c=getContext();if(enabled&&!c.readOnly&&!writing&&c.selected&&typeof value==='string'&&value.length<=4000){drafts.set(c.selected.id,value);onChange();}},
+    setAvailable(value){if(enabled===value)return;enabled=value;++epoch;writing=false;if(value)restore();else{drafts.clear();submitted.clear();queued.clear();pending.clear();newChat=false;title='';newText='';note='';blocked=false;}onChange();},
+    setDraft(value){const c=getContext();if(enabled&&!c.readOnly&&!writing&&c.selected&&typeof value==='string'&&value.length<=4000){submitted.delete(c.selected.id);drafts.set(c.selected.id,value);onChange();}},
     startNew(){const c=getContext();if(enabled&&!c.readOnly&&!writing&&c.project){newChat=true;title='';newText='';onChange();}},
-    cancelNew(){if(!writing){newChat=false;title='';newText='';onChange();}},
-    setNewTitle(value){if(newChat&&!writing&&typeof value==='string'&&value.length<=120){title=value;onChange();}},
-    setNewText(value){if(newChat&&!writing&&typeof value==='string'&&value.length<=4000){newText=value;onChange();}},
+    cancelNew(){if(!writing){submitted.delete('new');newChat=false;title='';newText='';onChange();}},
+    setNewTitle(value){if(newChat&&!writing&&typeof value==='string'&&value.length<=120){submitted.delete('new');title=value;onChange();}},
+    setNewText(value){if(newChat&&!writing&&typeof value==='string'&&value.length<=4000){submitted.delete('new');newText=value;onChange();}},
     send:()=>submit('send'),create:()=>submit('new'),
     async recover(){
       const c=getContext();if(!enabled||c.readOnly||writing||blocked)return;
