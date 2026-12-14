@@ -7,7 +7,7 @@ function matchesSource(summary) {
   return summary.provenance.some(p => p.type === 'agent_handoff' && p.ref === expected);
 }
 
-// Copy only the three search terms. Claims, instructions and source text stay in Mind.
+// Copy only verified identifiers or their search terms. Claims, instructions and source text stay in Mind.
 function searchWords(summary) {
   const parts = summary.handoffId.split('/');
   return summary.sourceMatched && parts.every(part => /^[a-z0-9][a-z0-9_-]*$/.test(part))
@@ -207,25 +207,39 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
       const terms = doc.createElement('p');
       terms.style.userSelect = 'all';
       terms.textContent = words;
-      const copy = doc.createElement('button');
-      copy.type = 'button';
-      copy.textContent = 'Copy search words';
+      const actions = doc.createElement('div');
+      Object.assign(actions.style, { display: 'flex', flexWrap: 'wrap', gap: '0.5rem' });
       const feedback = doc.createElement('p');
       feedback.setAttribute('role', 'status');
-      feedback.textContent = 'Ask Echo to search shared Mind for these words.';
-      copy.addEventListener('click', async () => {
-        if (!available || detail.firstChild !== h3 || copy.disabled) return;
-        copy.disabled = true;
-        try {
-          await copyText(words);
-          feedback.textContent = 'Copied. Paste the words into your chat when ready.';
-        } catch {
-          feedback.textContent = 'Select the words above and copy them manually.';
-        } finally {
-          copy.disabled = false;
-        }
-      });
-      detail.append(terms, copy, feedback);
+      const buttons = [];
+      function addCopy(label, value) {
+        const copy = doc.createElement('button');
+        copy.type = 'button';
+        copy.textContent = 'Copy ' + label;
+        copy.addEventListener('click', async () => {
+          if (!available || detail.firstChild !== h3 || copy.disabled) return;
+          for (const button of buttons) button.disabled = true;
+          try {
+            await copyText(value);
+            feedback.textContent = 'Copied. Paste the ' + label + ' into your chat when ready.';
+          } catch {
+            feedback.textContent = 'Select the ' + label + ' above and copy manually.';
+          } finally {
+            for (const button of buttons) button.disabled = false;
+          }
+        });
+        buttons.push(copy);
+        actions.appendChild(copy);
+      }
+      feedback.textContent = 'Ask your agent to search shared Mind for these words.';
+      if (summary.handoffId.length <= 128 && /^[a-z]/.test(summary.author)
+          && summary.author.length <= 48 && summary.projectId.length <= 96) {
+        h3.style.userSelect = 'all';
+        addCopy('handoff ID', summary.handoffId);
+        feedback.textContent = 'Use the ID for exact lookup with Echo or Deep. Use search words with Cyony.';
+      }
+      addCopy('search words', words);
+      detail.append(terms, actions, feedback);
     }
 
     const provHeading = doc.createElement('h4');

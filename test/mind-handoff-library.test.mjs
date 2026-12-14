@@ -47,6 +47,7 @@ const selected = (key='sample-guide-20300102') => {
  return {...row(key,{handoff_id,next_action:'Never copy these instructions'}),
    provenance:[{type:'agent_handoff',ref:'handoff:'+handoff_id+'@166',content_hash:'source-hash'}]};
 };
+const idButton=f=>all(f.detail).find(n=>n.tag==='button' && n.textContent==='Copy handoff ID');
 const copyButton=f=>all(f.detail).find(n=>n.tag==='button' && n.textContent==='Copy search words');
 
 test('same project, author and revision still display distinct, filterable handoff IDs',async()=>{
@@ -85,6 +86,7 @@ test('copy is offered only for a matching source and simple ID segments',async()
   const f=fixture(async()=>page([item]));
   f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
   assert.equal(copyButton(f),undefined);
+  assert.equal(idButton(f),undefined);
  }
 });
 
@@ -224,4 +226,40 @@ test('source matching is independent of the stricter clipboard format',async()=>
  f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
  assert.match(f.detail.textContent,/Inspect revision/);
  assert.equal(copyButton(f),undefined);
+});
+
+test('copy ID supplies only the stable shared key and serializes both copy actions',async()=>{
+ const writes=[];
+ let finish;
+ const f=fixture(async()=>page([versioned('a','guide',209,'Never copy this')]),
+   value=>new Promise(resolve=>{writes.push(value);finish=resolve;}));
+ f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
+ assert.deepEqual(writes,[]);
+ const id=idButton(f);
+ assert.ok(id);
+ const pending=id.emit('click');
+ assert.equal(copyButton(f).disabled,true);
+ await copyButton(f).emit('click');
+ finish();await pending;
+ assert.equal(copyButton(f).disabled,false);
+ assert.deepEqual(writes,['nims/onoes-mesh/guide']);
+ assert.match(f.detail.textContent,/Copied/);
+ f.view.setAvailable(false);f.view.setAvailable(true);
+ await id.emit('click');
+ assert.equal(writes.length,1);assert.equal(f.calls.length,1);
+});
+
+test('only in-range IDs offer exact lookup and clipboard errors stay private',async()=>{
+ for(const length of [128,129]){
+  const key='x'.repeat(length-'nims/onoes-mesh/'.length);
+  const f=fixture(async()=>page([selected(key)]),async()=>{throw Error('PRIVATE');});
+  f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
+  assert.ok(copyButton(f));
+  if(length===129){assert.equal(idButton(f),undefined);continue;}
+  assert.ok(idButton(f));
+  await idButton(f).emit('click');
+  assert.match(f.detail.textContent,/Select the handoff ID/);
+  assert.doesNotMatch(f.detail.textContent,/PRIVATE/);
+  assert.equal(f.detail.firstChild.style.userSelect,'all');
+ }
 });
