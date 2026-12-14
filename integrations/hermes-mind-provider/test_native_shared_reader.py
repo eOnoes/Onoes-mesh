@@ -113,7 +113,11 @@ def test_native_discovery_dispatch_shared_handoff_and_private_home_keep_separate
             assert name in names and registry.get_entry(name) is not None
             schema,=registry.get_definitions({name})
             assert schema['function']['name']==name
-            assert set(schema['function']['parameters']['properties'])=={'query','limit','max_bytes'}
+            from onoes_mind import agent_context
+            expected = {'query','limit','max_bytes'}
+            if hasattr(agent_context, 'BRIEF_SCHEMA'):
+                expected.add('handoff_brief')
+            assert set(schema['function']['parameters']['properties']) == expected
             def dispatch(arguments):
                 result=json.loads(registry.dispatch(name,arguments))
                 if 'error' in result:return result

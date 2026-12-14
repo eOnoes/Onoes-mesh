@@ -67,7 +67,7 @@ def fixture(tmp_path_factory):
         "project/onoes-mind/shared",info.st_dev,info.st_ino,"fixture:custody","fixture:revoke","fixture:review")
     profiles = {}
     private = []
-    for actor in ("nims","deep"):
+    for actor in ("nims","deep","echo"):
         home = root/actor;home.mkdir()
         for name in ("custody","intents","review"):
             path = home/name;path.mkdir();private.append(path)

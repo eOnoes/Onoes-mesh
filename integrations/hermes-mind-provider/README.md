@@ -5,6 +5,21 @@ package does not enroll an agent or activate a private home. Live deployment
 status and exact access approvals belong in the operator's private checkpoint.
 The existing shared-project MCP reader remains independent.
 
+## Windows paired reader check
+
+Run `test_native_windows_handoff.py` alone in a disposable Hermes home, with
+the matching Hermes client and pytest available in the parent process. Set
+`MIND_SOURCE` and `HERMES_SOURCE` to the reviewed source roots, and
+`MIND_TEST_PYTHON` to a separate test interpreter that can import the Mind
+reader dependencies under `-I`. Do not replace the gateway's MCP dependency
+with the reader's. A successful tool listing alone does not prove dispatch.
+
+The test uses a synthetic Echo profile, one disposable ledger and a local
+child process. It verifies an empty prefetch, private and shared isolation,
+the exact advertised arguments, an edited handoff, grant withdrawal and
+restoration. Older readers must still serve full records and reject the new
+brief argument. No real gateway, private profile or model is needed.
+
 ## Behavior
 
 - One instance binds to one reviewed Windows Hermes profile and canonical Mind
