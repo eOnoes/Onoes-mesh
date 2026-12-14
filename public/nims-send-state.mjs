@@ -73,7 +73,21 @@ export function createNimsSendState({request,getContext,onChange=()=>{},onAccept
   return {
     state,
     queuedMessages(){const id=getContext().selected?.id;return [...queued.values()].filter(q=>q.targetId===id).map(({baseline,targetId,...message})=>message);},
-    synchronize(messages){for(const [id,q] of queued)if(q.targetId===getContext().selected?.id&&messages.some(m=>m.role==='user'&&m.text===q.text&&!q.baseline.has(m.id)))queued.delete(id);},
+    synchronize(messages,mode='latest'){
+      if(!queued.size)return;
+      const target=getContext().selected?.id;
+      for(const message of messages){
+        if(message.role!=='user')continue;
+        // Only a new history row can replace a pending bubble, oldest first.
+        // Remember that row for its identical siblings across refresh and reselect.
+        let eligible=mode==='latest';
+        for(const [id,q] of queued){
+          if(q.targetId!==target||q.text!==message.text||q.baseline.has(message.id))continue;
+          q.baseline.add(message.id);
+          if(eligible){queued.delete(id);eligible=false;}
+        }
+      }
+    },
     setAvailable(value){if(enabled===value)return;enabled=value;++epoch;writing=false;if(value)restore();else{drafts.clear();submitted.clear();queued.clear();pending.clear();newChat=false;title='';newText='';note='';blocked=false;}onChange();},
     setDraft(value){const c=getContext();if(enabled&&!c.readOnly&&!writing&&c.selected&&typeof value==='string'&&value.length<=4000){submitted.delete(c.selected.id);drafts.set(c.selected.id,value);onChange();}},
     startNew(){const c=getContext();if(enabled&&!c.readOnly&&!writing&&c.project){newChat=true;title='';newText='';onChange();}},

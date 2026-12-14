@@ -3,13 +3,16 @@ import {createNimsChatState} from '../public/nims-chat-state.mjs';import {NIMS_R
 const id='11111111-1111-4111-8111-111111111111',projectId='33333333-3333-4333-8333-333333333333';
 const hash=async value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const storage=()=>{const values=new Map();return {getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};};
-function fixture({saved=storage(),send,readOnly=false}={}){
+function fixture({saved=storage(),send,readOnly=false,older=null}={}){
  const requests=[];let messages=[{id:'native-old',role:'assistant',text:'Existing answer'}];
  const request=async(route,options)=>{
   requests.push({route,body:options?.body&&JSON.parse(options.body)});
   if(route.endsWith('/status'))return {configured:true,readOnly};
   if(route.endsWith('/catalog'))return {project:{id:projectId,label:'Native project'},conversations:[{id,title:'Current chat',status:'idle'}],nextCursor:null};
-  if(route.endsWith('/history'))return {conversation:{id,title:'Current chat',status:'idle'},groups:[{id:'turn',messages,olderItemCursor:null}],olderTurnCursor:null};
+  if(route.endsWith('/history')){
+  const previous=older&&JSON.parse(options.body).cursor==='previous';
+  return {conversation:{id,title:'Current chat',status:'idle'},groups:[{id:previous?'old-turn':'turn',messages:previous?older:messages,olderItemCursor:null}],olderTurnCursor:older&&!previous?'previous':null};
+ }
   if(send)return send(route,JSON.parse(options.body));
   const b=JSON.parse(options.body),kind=route.endsWith('/new')?'new':'send',targetId=kind==='new'?b.projectId:b.threadId;
   return {receipt:{requestId:b.requestId,kind,targetId,state:'accepted',nativeThreadId:kind==='send'?id:null,clientThreadId:kind==='new'?id:null,
@@ -23,6 +26,34 @@ test('Send keeps an accepted user message visible beside a later assistant reply
  assert.equal(f.core.state().draft,'');assert.ok(f.core.state().messages.some(m=>m.text==='Hello Nims'&&m.role==='user'&&m.queued));
  f.setMessages([{id:'native-user',role:'user',text:'Hello Nims'},{id:'native-reply',role:'assistant',text:'Hello Eddie'}]);await f.core.refresh();
  assert.deepEqual(f.core.state().messages.map(m=>m.text),['Existing answer','Hello Nims','Hello Eddie']);assert.equal(f.core.state().messages.some(m=>m.queued),false);
+});
+test('each identical Nims send stays visible until a distinct user message arrives',async()=>{
+ const f=fixture();await f.ready();
+ for(let i=0;i<2;i++){f.core.setDraft('Yes');await f.core.send();}
+ const queued=()=>f.core.state().messages.filter(m=>m.queued).map(m=>m.id);
+ const [first,second]=queued();assert.ok(first&&second&&first!==second);
+ const one={id:'one',role:'user',text:'Yes'};
+ f.setMessages([one,{id:'reply',role:'assistant',text:'Yes'}]);await f.core.refresh();
+ assert.deepEqual(queued(),[second]);
+ await f.core.refresh();assert.deepEqual(queued(),[second]);
+ await f.core.select(id);assert.deepEqual(queued(),[second]);
+ f.setMessages([one,{...one,id:'two'}]);await f.core.refresh();
+ assert.deepEqual(queued(),[]);
+ assert.equal(f.core.state().messages.filter(m=>m.role==='user').length,2);
+ assert.equal(f.requests.filter(x=>x.route.endsWith('/send')).length,2);
+});
+test('loading older Nims history cannot consume a new send with the same words',async()=>{
+ const old={id:'old-yes',role:'user',text:'Yes'};
+ const f=fixture({older:[old]});await f.ready();
+ f.core.setDraft('Yes');await f.core.send();
+ const queued=()=>f.core.state().messages.filter(m=>m.queued).length;
+ await f.core.older();
+ assert.ok(f.core.state().messages.some(m=>m.id===old.id));
+ assert.equal(queued(),1);
+ await f.core.refresh();assert.equal(queued(),1);
+ f.setMessages([{...old,id:'current-yes'}]);await f.core.refresh();
+ assert.equal(queued(),0);
+ assert.equal(f.requests.filter(x=>x.route.endsWith('/send')).length,1);
 });
 test('a response loss retains the exact receipt across reload without an automatic send',async()=>{
  const saved=storage();const first=fixture({saved,send:async()=>{throw Error('Synthetic response lost');}});await first.ready();first.core.setDraft('Keep my draft');await first.core.send();

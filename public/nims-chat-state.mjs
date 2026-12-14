@@ -25,7 +25,7 @@ export function createNimsChatState({request,onChange=()=>{},storage,makeId,hash
     groups=mode==='olderTurns'?[...unseen,...groups]:[...groups,...unseen];
     if(mode!=='olderItems')turnCursor=result.olderTurnCursor;
     selected=result.conversation;
-    sender?.synchronize(groups.flatMap(group=>group.messages));
+    sender?.synchronize(incoming.flatMap(group=>group.messages),mode);
     note=`${selected.title} · ${nimsStatusLabel(selected.status)}${readOnly?' · read-only preview':''}.`;
   }
   async function read(input,mode){
