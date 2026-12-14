@@ -379,15 +379,33 @@ MemoryManager with Hermes's real MCP discovery, model-facing definitions and
 registry dispatch. One composed case verifies the current Nims JSON handoff and
 provenance, private/shared separation, denied caller scope overrides, current
 grant withdrawal, changed-profile denial, private continuity and scoped teardown.
-All these phases passed together; they are one test, not separate case counts.
+These phases count as one test. With a brief-capable Mind SDK, the same test
+now requests the exact handoff ID, compares its brief against the full document,
+then repeats both reads after a correction. The corrected claim exceeds 2 KB.
+Its 2 KB brief must retain the current action, author, revision and provenance.
+Withdrawal must deny the brief, restoration must return the newer revision,
+and a changed reader profile must stop the request before it reaches the server.
+A run with an older SDK cannot qualify the brief feature.
 
 The fixture keeps native MCP2.3 unchanged and creates a separate disposable
 MCP1.26 reader child. Mount its pinned pure package at `/reader-deps` and the
 verified `pydantic-settings==2.13.1` child dependency at `/reader-extra`.
-The latter is absent from the native image: do not downgrade or modify the
-native gateway to supply it. `MIND_SOURCE` and `HERMES_SOURCE` select reviewed
+Keep the gateway dependencies intact. The test reader resolves the synthetic
+TLS hostname to loopback inside its temporary environment. Certificate and
+hostname validation stay enabled. `MIND_SOURCE` and `HERMES_SOURCE` select reviewed
 SDK and actual image source as in the portable-provider tests. The test requires
 POSIX and uses no live credentials, model calls or external network.
+
+From this directory in the disposable Linux environment, with the two
+source paths and reader packages above, use the Hermes interpreter.
+
+```sh
+python -B -m pytest -q -rs -p no:cacheprovider test_portable_provider.py test_native_shared_reader.py
+```
+
+For the compact reader use Mind `516e182` with the matching provider sources.
+Expect 12 passing cases and zero skips. Windows can verify the protocol
+separately, but cannot qualify POSIX custody or the Linux launcher.
 
 Native MCP discovery/cleanup is profile scoped. Retire the selected connection
 with its explicit registry scope and name; an unscoped name-only shutdown does

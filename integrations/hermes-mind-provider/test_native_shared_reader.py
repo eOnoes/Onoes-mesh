@@ -14,12 +14,20 @@ import pytest
 MIND=Path(os.environ['MIND_SOURCE']).resolve()
 sys.path[:0]=[str(MIND),str(MIND/'tests'),os.environ['HERMES_SOURCE']]
 from test_agent_context import context_store
+from test_agent_handoff import handoff
 from test_remote_home_client import tls_home
 from test_project_context_http import shared
 from test_portable_provider import profile,scope,loaded,call,canonical,private
 from portable_owner_switch import SERVER,TOOL,prepare_switch,install_switch,rollback_switch
 
 pytestmark=pytest.mark.skipif(os.name!='posix',reason='Native POSIX MCP/custody rehearsal')
+
+
+def fixture_dns_line():
+    """Resolve only the synthetic test host locally in the isolated reader child."""
+    from test_remote_home_client import HOST
+    return ("import socket; socket.getaddrinfo = lambda host,*a,_get=socket.getaddrinfo,**kw: "
+            f"_get('127.0.0.1' if host == {HOST!r} else host,*a,**kw)\n")
 
 
 @pytest.fixture
@@ -55,6 +63,7 @@ def staged_native_reader(profile,shared):
     # Trust only the synthetic CA in this disposable child, not a live config option.
     child_init='import sys; sys.path[0:0]='+repr(package_paths)+'\n'
     child_init+='import os; os.environ[\'SSL_CERT_FILE\']='+repr(str(review/'fixture-ca.pem'))+'\n'
+    child_init += fixture_dns_line()
     (site/'qualified-reader.pth').write_text(child_init,encoding='utf-8')
     python=runtime/'bin/python'
     version=subprocess.run([str(python),'-I','-B','-c',
@@ -91,7 +100,42 @@ platforms: {telegram: {enabled: true}}
         original=original,backup=backup,arguments=arguments,native_files=native_files)
 
 
-def test_native_discovery_dispatch_shared_handoff_and_private_home_keep_separate_current_permissions(staged_native_reader):
+def verify_current_brief(dispatch, handoff, requests):
+    """Check the actual registry result on both sides of a committed correction."""
+    from onoes_mind.agent_handoff import revise_handoff
+    writer, _, _, first, update = handoff
+    key = first['handoff_id']
+    query = {'query': key, 'handoff_brief': True}
+    # The corrected document deliberately exceeds the brief's budget.
+    successor = dict(update['document'], completed=['Prior test detail. ' * 155])
+    for expected in (first, successor):
+        if expected is not first:
+            receipt = revise_handoff(writer, **dict(update, document=successor))
+            assert receipt['durable']
+            query['max_bytes'] = 2048
+        before = len(requests)
+        snapshot = dispatch(query)['result']
+        assert len(requests) == before + 1
+        assert snapshot['schema'] == 'onoes-mind/handoff-brief/v1'
+        assert snapshot['content_role'] == 'reference_data' and not snapshot['truncated']
+        brief, = snapshot['records']
+        assert 'claim' not in brief and brief['handoff_id'] == key
+        assert brief['author'] == first['author'] and brief['revision'] == expected['revision']
+        assert brief['next_action'] == expected['next_action']
+        assert f"handoff:{key}@{expected['revision']}" in {p['ref'] for p in brief['provenance']}
+        full, = dispatch({'query': key})['result']['records']
+        assert json.loads(full['claim']) == expected
+        if expected is successor:
+            assert len(canonical(snapshot)) <= query['max_bytes'] < len(full['claim'].encode())
+            assert 'Prior test detail' not in json.dumps(snapshot)
+            assert first['next_action'] not in json.dumps(snapshot)
+        assert brief['record_id'] == full['record_id'] == update['record_id']
+        assert brief['revision_id'] == full['revision_id']
+        assert brief['provenance'] == full['provenance']
+    return query
+
+
+def test_native_discovery_dispatch_shared_handoff_and_private_home_keep_separate_current_permissions(staged_native_reader, handoff):
     from tools.mcp_tool_discovery import discover_mcp_tools
     from tools.mcp_tool_lifecycle import shutdown_mcp_servers
     from tools.registry import registry
@@ -131,14 +175,24 @@ def test_native_discovery_dispatch_shared_handoff_and_private_home_keep_separate
             requests=len(shared['proxy']['requests'])
             assert 'error' in dispatch({'query':'handoffmarker','project_id':'other'})
             assert len(shared['proxy']['requests'])==requests
+            brief_query = None
+            if 'handoff_brief' in expected:
+                brief_query = verify_current_brief(dispatch, handoff, shared['proxy']['requests'])
             grant=shared['grants']['cyony'];grant.path.unlink()
+            if brief_query:
+                assert 'error' in dispatch(brief_query)
             assert 'error' in dispatch({'query':'handoffmarker'})
             assert call(manager,'recall',query='azureharbor')['result']['records'][0]['record_id']==saved['receipt']['record_id']
             grant.path.write_bytes(grant.document())
             assert dispatch({'query':'handoffmarker'})['ok']
+            if brief_query:
+                restored, = dispatch(brief_query)['result']['records']
+                assert restored['revision'] == handoff[4]['document']['revision']
             reader.write_bytes(reader_bytes+b' ')
             requests=len(shared['proxy']['requests'])
             assert 'error' in dispatch({'query':'handoffmarker'})
+            if brief_query:
+                assert 'error' in dispatch(brief_query)
             assert len(shared['proxy']['requests'])==requests
             assert call(manager,'recall',query='azureharbor')['ok']
         finally:
