@@ -263,3 +263,34 @@ test('only in-range IDs offer exact lookup and clipboard errors stay private',as
   assert.equal(f.detail.firstChild.style.userSelect,'all');
  }
 });
+
+test('a repeated connection notice preserves a pending, empty or failed handoff read', async () => {
+  let finish;
+  const f = fixture(() => new Promise(resolve => { finish = resolve; }));
+  f.view.setAvailable(true);
+  const initial = f.status.textContent;
+  assert.match(initial, /Load handoffs/);
+  const pending = f.load.emit('click');
+  const loading = f.status.textContent;
+  assert.match(loading, /Loading/);
+  f.view.setAvailable(true);
+  assert.equal(f.status.textContent, loading);
+  assert.equal(f.load.disabled, true);
+  finish(page([]));
+  await pending;
+  f.view.setAvailable(true);
+  assert.equal(f.status.textContent, 'No shared handoffs found.');
+  assert.equal(f.calls.length, 1);
+  f.view.setAvailable(false);
+  assert.match(f.status.textContent, /Connect to browse/);
+  f.view.setAvailable(true);
+  assert.equal(f.status.textContent, initial);
+  assert.equal(f.calls.length, 1);
+
+  const failed = fixture(async () => { throw Error('offline'); });
+  failed.view.setAvailable(true);
+  await failed.load.emit('click');
+  failed.view.setAvailable(true);
+  assert.match(failed.status.textContent, /unavailable/);
+  assert.equal(failed.calls.length, 1);
+});

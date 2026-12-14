@@ -407,10 +407,9 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
 
   function setAvailable(val) {
     if (val) {
+      // A routine controls refresh can repeat true during a read or after an empty result.
+      if (!available) setStatus('Load handoffs to read a current snapshot.');
       available = true;
-      if (loadedSummaries.length === 0) {
-        setStatus('Load handoffs to read a current snapshot.');
-      }
     } else {
       available = false;
       clearState();
