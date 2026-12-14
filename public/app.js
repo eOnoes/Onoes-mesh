@@ -120,6 +120,7 @@ let localInferenceSnapshot; let localInferenceProposal; let localInferenceReceiv
 const nonceKey = 'mesh.synthetic-demo.proof.v1';
 let demo; let admitted = false; let generation = 0;
 let sessionRecoveryError = '';
+let sessionWait = '';
 let automaticEntry, automaticAccess=false, workspaceLocked=false;
 try { workspaceLocked=sessionStorage.getItem('mesh.workspace.locked.v1')==='1'; } catch {}
 let savedDemo;
@@ -168,10 +169,15 @@ function controls() {
   $('demo-start').hidden=automaticAccess&&admitted;
   $('demo-start').textContent=(automaticAccess||workspaceLocked)?'Reconnect workspace':'Start local session';
   $('demo-end').textContent=automaticAccess?'Lock workspace':'End local session';
+  // Only show the locally formatted capacity hint. Other errors may contain server text.
+  const wait = !admitted && navigator.onLine && sessionRecoveryError === sessionWait ? sessionWait : '';
+  $('mind-session-recovery').hidden = !wait;
+  $('mind-session-state').textContent = wait;
+  $('mind-session-start').disabled = !wait || $('demo-start').disabled;
   for (const workspace of ['workroom', 'relay']) {
     $(workspace + '-session-recovery').hidden = admitted;
     $(workspace + '-session-start').disabled = $('demo-start').disabled;
-    $(workspace + '-session-state').textContent = workspace === 'relay' ? (!navigator.onLine ? 'You are offline. Reconnect when you are online. Saved messages are safe.' : (sessionRecoveryError ? 'Reconnection did not finish. Use Reconnect to try again. Saved messages are safe.' : 'Reconnect to continue chatting. Saved messages are safe. Reconnecting does not resend messages.')) : $('demo-state').textContent + (sessionRecoveryError ? ' ' + sessionRecoveryError : '') + (automaticAccess?' Use Reconnect workspace if needed. Saved tasks are safe.':' Choose Start fresh local session to verify access with the server. Saved tasks have not been deleted.');
+    $(workspace + '-session-state').textContent = workspace === 'relay' ? wait || (!navigator.onLine ? 'You are offline. Reconnect when you are online. Saved messages are safe.' : (sessionRecoveryError ? 'Reconnection did not finish. Use Reconnect to try again. Saved messages are safe.' : 'Reconnect to continue chatting. Saved messages are safe. Reconnecting does not resend messages.')) : $('demo-state').textContent + (sessionRecoveryError ? ' ' + sessionRecoveryError : '') + (automaticAccess?' Use Reconnect workspace if needed. Saved tasks are safe.':' Choose Start fresh local session to verify access with the server. Saved tasks have not been deleted.');
   }
   $('demo-end').disabled = busy || lifecycleSuspended || !demo || !navigator.onLine;
   for (const id of ['relay-open','relay-close','relay-reconnect']) $(id).disabled = busy || lifecycleSuspended || !admitted || !navigator.onLine;
@@ -356,7 +362,8 @@ async function api(route, options = {}) {
           when = seconds < 60 ? 'in about a minute' : 'around ' + new Date(Date.now() + seconds * 1000)
             .toLocaleString(undefined, {weekday: 'short', hour: 'numeric', minute: '2-digit'});
         }
-        throw new Error('Mesh could not open a new session. Use an already connected Mesh tab, or try connecting again ' + when + '.');
+        sessionWait = 'Mesh sessions are full. Use a connected tab or try connecting again ' + when + '.';
+        throw new Error(sessionWait);
       }
       const rawError = await response.text(); checkRequest();
       if (response.status === 409 && route.startsWith('/api/tasks/')) { staleSelection = true; controls(); }
@@ -1217,6 +1224,7 @@ async function verifyAdmission(session, startGeneration) {
   try { sessionStorage.setItem(nonceKey, JSON.stringify(demo)); } catch { /* RAM only if storage is unavailable. */ }
   admitted = true; try { $('demo-start').classList.add('ok'); } catch { }
   sessionRecoveryError = '';
+  sessionWait = '';
   $('demo-state').textContent = automaticAccess?'Workspace connected through authorized Tailscale access. Agent actions still require an explicit send.':'Local task access verified by server. No human identity or execution approval.';
   automaticEntry?.verified(demo.expiresAt);
   return startGeneration;
@@ -1232,7 +1240,7 @@ function startSession() { return action(async () => {
     : await admit();
   if (connectedGeneration === generation && admitted) await refresh();
 }); }
-for (const id of ['demo-start', 'workroom-session-start', 'relay-session-start']) $(id).addEventListener('click', () => { workspaceLocked=false;try{sessionStorage.removeItem('mesh.workspace.locked.v1');}catch{} automaticEntry?.retry(); return startSession(); });
+for (const id of ['demo-start', 'workroom-session-start', 'relay-session-start', 'mind-session-start']) $(id).addEventListener('click', () => { workspaceLocked=false;try{sessionStorage.removeItem('mesh.workspace.locked.v1');}catch{} automaticEntry?.retry(); return startSession(); });
 $('demo-end').addEventListener('click', () => { workspaceLocked=true;try{sessionStorage.setItem('mesh.workspace.locked.v1','1');}catch{} automaticEntry?.pause(); return action(async () => {
   const endDemo = demo; const endGeneration = generation;
   let ended = false;

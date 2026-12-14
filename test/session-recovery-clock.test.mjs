@@ -13,9 +13,39 @@ test('sign-in uses the server wait hint in phone time and falls back when unavai
       : response(200, bodyFor(route))});
     await ui.ids.get('demo-start').events.click();
     assert.ok(ui.ids.get('message').textContent.endsWith('try connecting again ' + when + '.'));
+    const hintText = ui.ids.get('message').textContent;
+    assert.match(hintText, /^Mesh sessions are full/);
+    assert.equal(ui.ids.get('relay-session-state').textContent, hintText);
+    assert.equal(ui.ids.get('mind-session-state').textContent, hintText);
+    assert.equal(ui.ids.get('mind-session-recovery').hidden, false);
+    assert.equal(ui.ids.get('mind-session-start').disabled, false);
     assert.equal(ui.requests.filter(r => r.route.includes('/bootstrap')).length, 1);
   }
 });
+test('a failed retry replaces the wait without sharing raw errors, then a successful retry clears it', async () => {
+  let attempts = 0;
+  const ui = mockUI({responder: route => {
+    if (route === '/api/trial-session/bootstrap') {
+      attempts++;
+      if (attempts === 1) return {...response(503, {}), headers: new Headers({'Retry-After':'21440'})};
+      if (attempts === 2) return response(500, {error:'other server detail'});
+      return response(201, {csrfToken:csrf,expiresAt:Date.now()+3600000});
+    }
+    return response(200, bodyFor(route));
+  }});
+  await ui.ids.get('demo-start').events.click();
+  assert.equal(ui.ids.get('mind-session-recovery').hidden, false);
+  await ui.ids.get('mind-session-start').events.click();
+  assert.equal(attempts, 2);
+  assert.equal(ui.ids.get('mind-session-recovery').hidden, true);
+  assert.equal(ui.ids.get('mind-session-state').textContent, '');
+  assert.doesNotMatch(ui.ids.get('relay-session-state').textContent, /other server detail|sessions are full/);
+  await ui.ids.get('relay-session-start').events.click();
+  assert.equal(attempts, 3);
+  assert.equal(ui.ids.get('demo-end').disabled, false);
+  for (const ws of ['mind', 'relay']) assert.equal(ui.ids.get(ws + '-session-recovery').hidden, true);
+});
+
 for(const skew of [-90000,0,90000])test(`recovery accepts a server-issued challenge with phone clock offset ${skew}ms`,async()=>{
  const serverNow=Date.now();class PhoneDate extends Date {static now(){return serverNow+skew;}}
  const ui=mockUI({DateImpl:PhoneDate,responder:route=>{
