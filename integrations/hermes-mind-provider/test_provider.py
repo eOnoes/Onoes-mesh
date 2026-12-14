@@ -817,3 +817,20 @@ def test_expansion_tracks_current_revision_and_visible_query_window(fixture):
             assert result["result"]["records"] == [updated]
         finally:
             manager.shutdown_all()
+
+
+def test_private_preview_keeps_the_numbered_part_over_common_project_words(fixture):
+    _, _, profiles = fixture
+    with scope(profiles["nims"]["home"]):
+        _, manager = loaded(profiles["nims"])
+        try:
+            for part in ("tray05", "105"):
+                note = f"Orion latch {part}1 needs 1.0 mm.\n{part.upper()} needs 0.3 mm."
+                assert call(manager, "remember", event_id="part-" + part, text=note)["ok"]
+                for budget in (1024, 4096):
+                    result = call(manager, "recall", query="Orion latch " + part, max_bytes=budget)
+                    row, = result["result"]["records"]
+                    assert row["excerpt"] and row["claim"] == f"{part.upper()} needs 0.3 mm."
+                    assert row["provenance"] and row["revision_id"]
+        finally:
+            manager.shutdown_all()

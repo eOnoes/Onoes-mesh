@@ -27,7 +27,11 @@ def _excerpt(text, query, width=280):
     words = {fold(w) for w in re.findall(r"[^\W_]+", query)}
     # Score only terms that fit together in the displayed window. The last
     # occurrence of each term gives the tightest span ending at this hit.
-    best_score, preview = (0, 0), ""
+    # A single numbered term distinguishes the requested part from siblings
+    # sharing more project words. Preserve the old ranking for comparisons.
+    numbered = {w for w in words if len(w) >= 3 and any(c.isdecimal() for c in w)}
+    target = numbered.pop() if len(numbered) == 1 else None
+    best_score, preview = (False, 0, 0), ""
     for part in sections:
         hits = OrderedDict()
         for match in re.finditer(r"[^\W_]+", part):
@@ -40,7 +44,7 @@ def _excerpt(text, query, width=280):
                 hits.popitem(last=False)
             first = next(iter(hits.values()))
             span = match.end() - first
-            score = (len(hits), -span if len(hits) > 1 else 0)
+            score = (target in hits, len(hits), -span if len(hits) > 1 else 0)
             if score > best_score:
                 best_score = score
                 padding = min(width // 3, max(0, width - span))
