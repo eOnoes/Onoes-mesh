@@ -1,12 +1,16 @@
 import { handoffSummary } from './mind-handoff-summary.mjs';
 
+function matchesSource(summary) {
+  const parts = summary.handoffId.split('/');
+  if (parts.length !== 3 || parts[0] !== summary.author || parts[1] !== summary.projectId || !parts[2]) return false;
+  const expected = 'handoff:' + summary.handoffId + '@' + summary.documentRevision;
+  return summary.provenance.some(p => p.type === 'agent_handoff' && p.ref === expected);
+}
+
 // Copy only the three search terms. Claims, instructions and source text stay in Mind.
 function searchWords(summary) {
   const parts = summary.handoffId.split('/');
-  if (parts.length !== 3 || parts[0] !== summary.author || parts[1] !== summary.projectId ||
-      !parts.every(part => /^[a-z0-9][a-z0-9_-]*$/.test(part))) return null;
-  const expected = 'handoff:' + summary.handoffId + '@' + summary.documentRevision;
-  return summary.provenance?.some(p => p.type === 'agent_handoff' && p.ref === expected)
+  return summary.sourceMatched && parts.every(part => /^[a-z0-9][a-z0-9_-]*$/.test(part))
     ? parts.join(' ') : null;
 }
 
@@ -115,7 +119,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
     const seen = new Set();
     const conflicts = new Set();
     for (const summary of loadedSummaries) {
-      if (!searchWords(summary)) continue;
+      if (!summary.sourceMatched) continue;
       if (seen.has(summary.handoffId)) conflicts.add(summary.handoffId);
       seen.add(summary.handoffId);
     }
@@ -152,6 +156,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.textContent = summary.author + ' \u00b7 ' + summary.projectId + ' \u00b7 revision ' + summary.documentRevision;
+      if (!summary.sourceMatched) btn.textContent += ' · source unconfirmed';
       btn.style.whiteSpace = 'normal';
       btn.style.overflowWrap = 'anywhere';
       btn.style.maxWidth = '100%';
@@ -192,7 +197,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
     naHeading.textContent = 'Next action';
     detail.appendChild(naHeading);
     const naP = doc.createElement('p');
-    naP.textContent = summary.nextAction || 'Not recorded';
+    naP.textContent = summary.nextAction || 'Source unconfirmed. Next step withheld until the source matches this handoff and revision.';
     naP.style.whiteSpace = 'pre-wrap';
     naP.style.overflowWrap = 'anywhere';
     detail.appendChild(naP);
@@ -338,6 +343,10 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
           continue;
         }
 
+        // Keep the source available for inspection. Only matched steps enter the
+        // searchable snapshot, even when a mismatched record arrives first.
+        summary.sourceMatched = matchesSource(summary);
+        if (!summary.sourceMatched) summary.nextAction = null;
         summary.id = rawId;
         loadedSummaries.push(summary);
       }

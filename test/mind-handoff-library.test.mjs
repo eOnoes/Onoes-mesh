@@ -23,9 +23,9 @@ function fixture(reply=async()=>page(),copyText){
 }
 const openFirst=f=>all(f.list).find(n=>n.tag==='button')?.emit('click');
 test('library preserves existing screen and never reads without an explicit click',async()=>{const f=fixture();assert.equal(f.root.children[0],f.kept);assert.equal(f.load.disabled,true);assert.equal(f.calls.length,0);f.view.setAvailable(true);assert.equal(f.calls.length,0);f.search.value='nims';await f.search.emit('input');assert.equal(f.calls.length,0);await f.load.emit('click');assert.equal(f.calls.length,1);assert.deepEqual(f.calls[0],['/api/mind/handoffs',{method:'POST',body:JSON.stringify({limit:8,after:null})}]);});
-test('library shows named authors, revision and safe source details',async()=>{const f=fixture();f.view.setAvailable(true);await f.load.emit('click');assert.match(f.list.textContent,/nims.*onoes-mesh.*revision 166/);openFirst(f);assert.equal(f.detail.hidden,false);for(const value of ['nims/a','Author: nims','Document revision: 166','Record revision: 73','Continue the library','fixture:read-only','source-hash','Snapshot only'])assert.ok(f.detail.textContent.includes(value),value);assert.equal(f.calls.length,1);});
-test('untrusted handoff fields remain text, not markup or links',async()=>{const attack='<img src=x onerror=alert(1)>';const f=fixture(async()=>page([row('a',{next_action:attack,handoff_id:attack})]));f.view.setAvailable(true);await f.load.emit('click');openFirst(f);assert.ok(f.detail.textContent.includes(attack));assert.equal(all(f.root).some(n=>['img','script','a'].includes(n.tag)),false);});
-test('filter searches only loaded summaries without another network request',async()=>{const f=fixture(async()=>page([row('a'),row('b',{author:'echo',handoff_id:'echo/b',next_action:'Copper fixture'})]));f.view.setAvailable(true);await f.load.emit('click');f.search.value='COPPER';await f.search.emit('input');assert.match(f.list.textContent,/echo/);assert.doesNotMatch(f.list.textContent,/nims/);f.search.value='not present';await f.search.emit('input');assert.match(f.list.textContent,/No matching loaded handoffs/);assert.equal(f.calls.length,1);});
+test('library shows named authors, revision and safe source details',async()=>{const f=fixture(async()=>page([versioned('a','guide',166,'Continue the library')]));f.view.setAvailable(true);await f.load.emit('click');assert.match(f.list.textContent,/nims.*onoes-mesh.*revision 166/);openFirst(f);assert.equal(f.detail.hidden,false);for(const value of ['nims/onoes-mesh/guide','Author: nims','Document revision: 166','Record revision: 230','Continue the library','handoff:nims/onoes-mesh/guide@166','source-hash','Snapshot only'])assert.ok(f.detail.textContent.includes(value),value);assert.equal(f.calls.length,1);});
+test('untrusted handoff fields remain text, not markup or links',async()=>{const attack='<img src=x onerror=alert(1)>';const f=fixture(async()=>page([row('a',{handoff_id:attack}),versioned('b','guide',206,attack)]));f.view.setAvailable(true);await f.load.emit('click');openFirst(f);assert.ok(f.detail.textContent.includes(attack));await all(f.list).filter(n=>n.tag==='button')[1].emit('click');assert.ok(f.detail.textContent.includes(attack));assert.equal(all(f.root).some(n=>['img','script','a'].includes(n.tag)),false);});
+test('filter searches only loaded summaries without another network request',async()=>{const f=fixture(async()=>page([row('a'),versioned('b','second',166,'Copper fixture')]));f.view.setAvailable(true);await f.load.emit('click');f.search.value='COPPER';await f.search.emit('input');assert.match(f.list.textContent,/second/);assert.doesNotMatch(f.list.textContent,/nims\/a/);f.search.value='not present';await f.search.emit('input');assert.match(f.list.textContent,/No matching loaded handoffs/);assert.equal(f.calls.length,1);});
 test('pagination uses verified raw cursor and stops at the terminal page',async()=>{let n=0;const f=fixture(async()=>++n===1?page([row('a')],'a'):page([row('b')],null));f.view.setAvailable(true);await f.load.emit('click');assert.equal(f.more.hidden,false);await f.more.emit('click');assert.deepEqual(JSON.parse(f.calls[1][1].body),{limit:8,after:'a'});assert.match(f.list.textContent,/nims/);assert.equal(f.list.children.length,2);assert.equal(f.more.hidden,true);});
 test('malformed documents are omitted but valid raw cursor still advances',async()=>{const f=fixture(async()=>page([{...row('a'),claim:'not JSON'}],'a'));f.view.setAvailable(true);await f.load.emit('click');assert.equal(all(f.list).filter(n=>n.tag==='button').length,0);assert.match(f.status.textContent,/1 malformed/);assert.equal(f.more.hidden,false);});
 test('empty successful catalog is distinct from failure',async()=>{const f=fixture(async()=>page([]));f.view.setAvailable(true);await f.load.emit('click');assert.match(f.root.textContent,/No shared handoffs found/);assert.doesNotMatch(f.status.textContent,/unavailable/);assert.equal(f.more.hidden,true);});
@@ -189,4 +189,39 @@ test('a claim quoting another handoff ID without its matching source cannot supp
  assert.doesNotMatch(f.root.textContent,/conflict/i);
  assert.match(f.detail.textContent,/Current step/);
  assert.ok(copyButton(f));
+});
+
+test('an unsupported next step is neither displayed nor searchable, even on the first page',async()=>{
+ const claimed=versioned('a','guide',210,'Misleading instruction');
+ const valid=versioned('b','guide',209,'Current direction');
+ for(const item of [
+  {...claimed,provenance:[]},
+  {...claimed,provenance:valid.provenance},
+  {...claimed,provenance:selected('another').provenance},
+  {...claimed,claim:claimed.claim.replace('"author":"nims"','"author":"echo"')},
+  row('a',{next_action:'Misleading instruction'})
+ ]){
+  const pages=[page([item],'a'),page([valid])];
+  const f=fixture(async()=>pages.shift());
+  f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
+  assert.doesNotMatch(f.detail.textContent,/Misleading instruction/);
+  assert.match(f.list.textContent,/source unconfirmed/i);
+  assert.match(f.detail.textContent,/source unconfirmed/i);
+  assert.match(f.detail.textContent,/Provenance/);
+  assert.equal(copyButton(f),undefined);
+  f.search.value='Misleading';await f.search.emit('input');
+  assert.equal(all(f.list).filter(n=>n.tag==='button').length,0);
+  await f.more.emit('click');
+  f.search.value='Current direction';await f.search.emit('input');openFirst(f);
+  assert.match(f.detail.textContent,/Current direction/);
+  assert.ok(copyButton(f));assert.equal(f.calls.length,2);
+ }
+});
+
+test('source matching is independent of the stricter clipboard format',async()=>{
+ const item=versioned('a','release.2',206,'Inspect revision');
+ const f=fixture(async()=>page([item]));
+ f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
+ assert.match(f.detail.textContent,/Inspect revision/);
+ assert.equal(copyButton(f),undefined);
 });
