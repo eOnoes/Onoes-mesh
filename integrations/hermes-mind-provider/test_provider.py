@@ -593,7 +593,7 @@ def test_final_tool_budget_counts_escaping_and_never_clips_an_expansion(fixture,
             selected = original[0]["record_id"]
             error = read(max_bytes=1024,expand_record_id=selected)
             assert error == {"ok":False,"code":"record_exceeds_budget"}
-            assert sent[-1] == {"query":"pinwidth","max_bytes":1024}
+            assert sent[-1] == {"query":"pinwidth","max_bytes":1024,"expand_record_id":selected}
             full, = read(max_bytes=4096,expand_record_id=selected)["result"]["records"]
             assert full["claim"] == originals[selected] and "excerpt" not in full
         finally:
@@ -624,7 +624,7 @@ def test_bounded_query_uses_one_authorized_passage_and_expands_only_current_hits
             assert calls == [("recall",dict(args,brief=True,limit=3))]
             # Repeating a tight request must not silently widen it to retrieve the note.
             assert not call(manager,"recall",expand_record_id=rid,**args)["ok"]
-            assert calls[-1] == ("recall",args)
+            assert calls[-1] == ("recall",dict(args,expand_record_id=rid))
             assert not call(manager,"recall",query="different",expand_record_id=rid)["ok"]
             row, = call(manager,"recall",query=args["query"],expand_record_id=rid)["result"]["records"]
             assert row["claim"] == text and row["revision_id"] == hit["revision_id"]

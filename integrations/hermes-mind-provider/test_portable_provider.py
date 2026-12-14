@@ -116,6 +116,32 @@ def test_real_native_loader_manager_prefetch_correct_forget_and_no_raw_ingestion
         finally:
             manager.shutdown_all()
 
+def test_native_crowded_search_opens_only_the_selected_match(profile, tls_home):
+    with scope(profile['home']):
+        _, manager = loaded(profile)
+        try:
+            notes = {}
+            for i in range(3):
+                text = 'context line. ' * 420 + f'Orion latch clearance 0.2{i} mm'
+                saved = call(manager, 'remember', event_id=f'native-note-{i}', text=text)
+                notes[saved['receipt']['record_id']] = text
+            query = 'orion latch'
+            rows = call(manager, 'recall', query=query, max_bytes=4096)['result']['records']
+            assert len(rows) == 3
+            requests = tls_home[2]['requests']
+            for hit in rows:
+                before = len(requests)
+                selected = hit['record_id']
+                result = call(manager, 'recall', query=query, expand_record_id=selected)
+                assert len(requests) == before + 1
+                row, = result['result']['records']
+                assert row['claim'] == notes[selected] and not row.get('excerpt')
+                assert row['provenance'] == hit['provenance']
+            assert not call(manager, 'recall', query=query, limit=2, expand_record_id=selected)['ok']
+        finally:
+            manager.shutdown_all()
+
+
 def test_native_restart_retains_exact_uncertain_intent_and_refuses_ordinary_resend(profile, tls_home):
     writer, _, proxy, _ = tls_home
     with scope(profile['home']):

@@ -274,6 +274,9 @@ class OnoesMindProvider(MemoryProvider):
             if not self._sdk["agent_home"]._identifier(selected) or self._sdk["ledger"]._secret_category({"record_id":selected}):
                 raise ValueError("invalid selection")
         action,payload = self._validated(request)
+        if selected is not None and "query" in payload:
+            # Filter inside the same ranked search before unrelated notes use its budget.
+            payload["expand_record_id"] = selected
         if selected is None and "query" in payload and "max_bytes" in payload:
             # Clip at the store before a long note can exhaust the entire response.
             payload["brief"] = True
