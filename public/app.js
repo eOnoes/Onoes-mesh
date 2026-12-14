@@ -171,9 +171,12 @@ function controls() {
   $('demo-end').textContent=automaticAccess?'Lock workspace':'End local session';
   // Only show the locally formatted capacity hint. Other errors may contain server text.
   const wait = !admitted && navigator.onLine && sessionRecoveryError === sessionWait ? sessionWait : '';
-  $('mind-session-recovery').hidden = !wait;
-  $('mind-session-state').textContent = wait;
-  $('mind-session-start').disabled = !wait || $('demo-start').disabled;
+  // A still-cached page can load this script before it has the new Mind controls.
+  if ($('mind-session-recovery')) {
+    $('mind-session-recovery').hidden = !wait;
+    $('mind-session-state').textContent = wait;
+    $('mind-session-start').disabled = !wait || $('demo-start').disabled;
+  }
   for (const workspace of ['workroom', 'relay']) {
     $(workspace + '-session-recovery').hidden = admitted;
     $(workspace + '-session-start').disabled = $('demo-start').disabled;
@@ -1240,7 +1243,9 @@ function startSession() { return action(async () => {
     : await admit();
   if (connectedGeneration === generation && admitted) await refresh();
 }); }
-for (const id of ['demo-start', 'workroom-session-start', 'relay-session-start', 'mind-session-start']) $(id).addEventListener('click', () => { workspaceLocked=false;try{sessionStorage.removeItem('mesh.workspace.locked.v1');}catch{} automaticEntry?.retry(); return startSession(); });
+const sessionButtons = ['demo-start', 'workroom-session-start', 'relay-session-start'];
+if ($('mind-session-start')) sessionButtons.push('mind-session-start');
+for (const id of sessionButtons) $(id).addEventListener('click', () => { workspaceLocked=false;try{sessionStorage.removeItem('mesh.workspace.locked.v1');}catch{} automaticEntry?.retry(); return startSession(); });
 $('demo-end').addEventListener('click', () => { workspaceLocked=true;try{sessionStorage.setItem('mesh.workspace.locked.v1','1');}catch{} automaticEntry?.pause(); return action(async () => {
   const endDemo = demo; const endGeneration = generation;
   let ended = false;
