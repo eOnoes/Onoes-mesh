@@ -108,3 +108,85 @@ test('late clipboard completion cannot replace a different selection',async()=>{
  await all(f.list).filter(n=>n.tag==='button')[1].emit('click');done();await pending;
  assert.match(f.detail.textContent,/onoes-mesh\/beta/);assert.doesNotMatch(f.detail.textContent,/Copied|alpha/);
 });
+
+
+function versioned(id, key, revision, next) {
+ const item = selected(key);
+ const doc = JSON.parse(item.claim);
+ return {...item, record_id:id, revision_id:revision+64,
+   claim:JSON.stringify({...doc,revision,next_action:next}),
+   provenance:[{...item.provenance[0],ref:'handoff:'+doc.handoff_id+'@'+revision}]};
+}
+
+test('refresh replaces one verified handoff and never revives its old action or copy button',async()=>{
+ const writes=[];
+ const before=versioned('a','guide',205,'Earlier instruction');
+ const after=versioned('a','guide',209,'Revised instruction');
+ const pages=[page([before]),page([after]),page([])];
+ const f=fixture(async()=>pages.shift(),async text=>writes.push(text));
+ f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
+ const stale=copyButton(f);
+ await f.load.emit('click');await stale.emit('click');
+ assert.equal(f.detail.hidden,true);openFirst(f);
+ assert.match(f.detail.textContent,/Revised instruction/);
+ assert.match(f.detail.textContent,/Document revision: 209/);
+ assert.doesNotMatch(f.root.textContent,/Earlier instruction|revision 205/);
+ await copyButton(f).emit('click');
+ assert.deepEqual(writes,['nims onoes-mesh guide']);
+ await f.load.emit('click');
+ assert.equal(f.detail.hidden,true);assert.doesNotMatch(f.root.textContent,/Revised instruction/);
+ assert.equal(f.calls.length,3);
+});
+
+test('two verified records for one handoff cannot offer competing next actions or copy targets',async()=>{
+ const first=versioned('a','guide',205,'Obsolete step');
+ const second=versioned('b','guide',209,'Unconfirmed step');
+ const other=versioned('c','unrelated',205,'Allowed step');
+ const f=fixture(async()=>page([first,second,other]));
+ f.view.setAvailable(true);await f.load.emit('click');
+ assert.match(f.root.textContent,/conflict/i);
+ const buttons=all(f.list).filter(n=>n.tag==='button');
+ assert.equal(buttons.length,1);
+ await buttons[0].emit('click');
+ assert.match(f.detail.textContent,/Allowed step/);
+ assert.ok(copyButton(f));
+ f.search.value='Obsolete';await f.search.emit('input');
+ assert.equal(all(f.list).filter(n=>n.tag==='button').length,0);
+ assert.doesNotMatch(f.root.textContent,/Obsolete step|Unconfirmed step/);
+ assert.equal(f.calls.length,1);
+});
+
+test('later pages invalidate an open conflicting handoff even under a filter, and a clean reload restores it',async()=>{
+ const a=versioned('a','guide',205,'Obsolete step');
+ const b=versioned('b','guide',205,'Different step');
+ const c=versioned('c','guide',209,'Newer step');
+ const pages=[page([a],'a'),page([b],'b'),page([c]),page([c])];
+ const writes=[];
+ const f=fixture(async()=>pages.shift(),async text=>writes.push(text));
+ f.view.setAvailable(true);await f.load.emit('click');
+ f.search.value='Obsolete';await f.search.emit('input');openFirst(f);
+ const copy=copyButton(f);
+ await f.more.emit('click');
+ assert.equal(f.detail.hidden,true);assert.equal(f.detail.textContent,'');
+ assert.match(f.root.textContent,/conflict/i);
+ await copy.emit('click');assert.deepEqual(writes,[]);
+ await f.more.emit('click');
+ assert.equal(JSON.parse(f.calls[2][1].body).after,'b');
+ f.search.value='';await f.search.emit('input');
+ assert.equal(all(f.list).filter(n=>n.tag==='button').length,0);
+ assert.match(f.root.textContent,/conflict/i);
+ await f.load.emit('click');openFirst(f);
+ assert.doesNotMatch(f.root.textContent,/conflict/i);
+ assert.match(f.detail.textContent,/Newer step/);assert.ok(copyButton(f));
+ assert.equal(f.calls.length,4);
+});
+
+test('a claim quoting another handoff ID without its matching source cannot suppress a verified result',async()=>{
+ const verified=versioned('a','guide',209,'Current step');
+ const quoted={...versioned('b','guide',210,'Unverified'),provenance:row().provenance};
+ const f=fixture(async()=>page([verified,quoted]));
+ f.view.setAvailable(true);await f.load.emit('click');openFirst(f);
+ assert.doesNotMatch(f.root.textContent,/conflict/i);
+ assert.match(f.detail.textContent,/Current step/);
+ assert.ok(copyButton(f));
+});

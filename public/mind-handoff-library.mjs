@@ -110,16 +110,37 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
   function renderList(filter) {
     const version = ++listVersion;
     replaceChildren(list);
+    // Check the whole loaded snapshot before filtering. A later page may
+    // conflict with a detail already open, even if the filter hides that page.
+    const seen = new Set();
+    const conflicts = new Set();
+    for (const summary of loadedSummaries) {
+      if (!searchWords(summary)) continue;
+      if (seen.has(summary.handoffId)) conflicts.add(summary.handoffId);
+      seen.add(summary.handoffId);
+    }
+    if (conflicts.has(detail.firstChild?.textContent)) {
+      replaceChildren(detail);
+      detail.hidden = true;
+    }
+    for (const id of conflicts) {
+      const notice = doc.createElement('li');
+      notice.textContent = 'Conflicting records for ' + id + '. Reload before using this handoff.';
+      notice.style.overflowWrap = 'anywhere';
+      list.appendChild(notice);
+    }
+
+    const visible = loadedSummaries.filter(s => !conflicts.has(s.handoffId));
     const lower = filter.toLowerCase();
     const filtered = lower
-      ? loadedSummaries.filter(s =>
+      ? visible.filter(s =>
           (s.author && s.author.toLowerCase().includes(lower)) ||
           (s.projectId && s.projectId.toLowerCase().includes(lower)) ||
           (s.nextAction && s.nextAction.toLowerCase().includes(lower)) ||
           (s.handoffId && s.handoffId.toLowerCase().includes(lower)))
-      : loadedSummaries;
+      : visible;
 
-    if (filtered.length === 0 && loadedSummaries.length > 0) {
+    if (filtered.length === 0 && visible.length > 0) {
       const li = doc.createElement('li');
       li.textContent = 'No matching loaded handoffs.';
       list.appendChild(li);
@@ -326,7 +347,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
       busy = false;
       if (myEpoch === epoch && available) syncControls();
 
-      let statusText = 'Snapshot read: ' + observedAt + '. ' + loadedSummaries.length + ' valid summar' + (loadedSummaries.length !== 1 ? 'ies' : 'y') + '.';
+      let statusText = 'Snapshot read: ' + observedAt + '. ' + loadedSummaries.length + ' loaded summar' + (loadedSummaries.length !== 1 ? 'ies' : 'y') + '.';
       if (malformedCount > 0) {
         statusText += ' ' + malformedCount + ' malformed record' + (malformedCount !== 1 ? 's' : '') + ' omitted.';
       }
@@ -347,7 +368,6 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
         setStatus('Earlier snapshot retained; more handoffs unavailable.');
       } else {
         clearState();
-        const myEpoch2 = ++epoch;
         setStatus('Handoff library unavailable. Try Load again when connected.');
       }
     }
