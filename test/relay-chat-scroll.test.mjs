@@ -71,3 +71,44 @@ test('Only ordinary Relay composer removes the browser truncation limit and desc
  assert.match(markup,/<textarea\b[^>]*\bid="nims-message"[^>]*maxlength="4000"/);
  assert.match(markup,/<textarea\b[^>]*\bid="create-description"[^>]*maxlength="4000"/);
 });
+
+test('Relay skips unchanged chat text on draft edits, even after a fresh history response',async()=>{
+ const ui=mockUI();await flush();
+ let reply='scroll-proof original';
+ ui.context.typeRequest=async route=>route==='/api/relay/native/api/agents'
+   ? [{id:'echo',name:'Echo',conversation_id:'session-1'}]
+   : {messages:[{id:7,k:'ag',t:reply}],oldest_id:7,newest_id:7};
+ vm.runInContext('var typeChat=createRelayChat({request:typeRequest});typeChat.setAvailable(true)',ui.context);
+ await flush();
+ const picker=ui.ids.get('relay-chat-agent'),composer=ui.ids.get('relay-text');
+ const transcript=ui.ids.get('relay-chat');
+ try {
+   picker.value='echo';await picker.events.change();await flush();
+   const first=transcript.children[0];
+   await vm.runInContext('typeChat.refresh()',ui.context);
+   assert.equal(transcript.children[0],first,'fresh but identical rows keep their nodes');
+   vm.runInContext(`
+     var originalStringify=JSON.stringify, historyStrings=0;
+     JSON.stringify=function(...args){
+       const result=originalStringify.apply(this,args);
+       if(result?.includes("scroll-proof"))historyStrings++;
+       return result;
+     };
+   `,ui.context);
+   try {
+     for(const value of ['d','dr','draft']){
+       composer.value=value;composer.events.input();
+     }
+   } finally {
+     vm.runInContext('JSON.stringify=originalStringify',ui.context);
+   }
+   assert.equal(ui.context.historyStrings,0);
+   assert.equal(transcript.children[0],first);
+   reply='scroll-proof revised';
+   await vm.runInContext('typeChat.refresh()',ui.context);
+   assert.equal(transcript.children[0].children[0].children[1].children[0].textContent,reply);
+   assert.equal(composer.value,'draft');
+ } finally {vm.runInContext('typeChat.clear()',ui.context);}
+ assert.equal(composer.value,'');
+ assert.equal(transcript.children[0].children.length,0);
+});

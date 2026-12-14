@@ -108,6 +108,11 @@ function renderMessage(message) {
   return wrap;
 }
 
+function sizeFallbackInput(input) {
+  input.style.height = 'auto';
+  input.style.height = Math.min(120,Math.max(44,input.scrollHeight))+'px';
+}
+
 function paint(messages) {
   const fragment = document.createDocumentFragment();
   let previous = null;
@@ -140,7 +145,8 @@ export function createRelayChat({request}) {
   const receiptCheck=document.createElement('button');receiptCheck.type='button';receiptCheck.id='relay-check-previous-send';receiptCheck.textContent='Check previous send';receiptCheck.setAttribute('aria-label','Check previous send without resending');receiptCheck.hidden=true;receiptCheck.style.display='block';receiptCheck.style.marginBlockStart='0.5rem';receiptCheck.style.minHeight='44px';receiptCheck.addEventListener('click',()=>{if(!busy)core?.checkPending()});
   const send=document.getElementById('relay-send');
   const attach=document.getElementById('relay-add-files');
-  let busy=false,lastPaint='',lastAgents='',lastSessions='',lastDestination='',lastTarget='',lastFirst=null,core;
+  let busy=false,lastAgent='',lastAgents='',lastSessions='',lastDestination='',lastTarget='',lastFirst=null,core;
+  let lastRows=[];
   function drawSessions(state) {
     if(!sessionSelect) return;
     const legacyNims=state.destination?.agentId==='nims';
@@ -179,7 +185,11 @@ export function createRelayChat({request}) {
     destination.textContent=state.destination ? `Destination: ${state.destination.name} (${state.destination.agentId}) · conversation ${state.destination.sessionId} · ${state.live?'current observation':'not confirmed current'}${state.observedAt?' · checked '+state.observedAt:''}` : 'Choose a destination. No agent is selected automatically.';
     status.textContent=legacyNims?'For Nims, use project chats above. This older Relay conversation is read-only.':state.note;
     receiptCheck.hidden=!state.available||!state.pending||legacyNims;receiptCheck.disabled=busy||!state.available||state.initializing||state.sending||state.checkingReceipt;receiptCheck.textContent=state.checkingReceipt?'Checking previous send…':'Check previous send';status.append(receiptCheck);
-    if(composer.value!==state.draft)composer.value=state.draft;
+    if(composer.value!==state.draft){
+      composer.value=state.draft;
+      // Restoring or clearing a draft doesn't fire an input event.
+      if(composer.style?.height && composer.style.height!=='auto') sizeFallbackInput(composer);
+    }
     composer.placeholder=legacyNims?'Open Nims project chats above to message Nims':state.destination?`${agentName} · type a message…`:'Choose an agent before writing a message';
     composer.disabled=busy||!state.available||state.initializing||state.sending||!state.destination||legacyNims;
     send.disabled=busy||!state.canSend||!state.draft.trim()||legacyNims;
@@ -190,13 +200,19 @@ export function createRelayChat({request}) {
     drawSessions(state);
     attach.disabled=true;
     const legacyId=document.getElementById('relay-message-id');if(legacyId)legacyId.disabled=true;
-    const painted=JSON.stringify([state.destination,state.messages]);
-    if(painted!==lastPaint){
+    // Draft changes reuse the normalized rows. A poll may replace just the newest
+    // page with equal values, so compare content only for new row objects.
+    const agent=JSON.stringify(state.destination);
+    const unchanged=agent===lastAgent && state.messages.length===lastRows.length &&
+      state.messages.every((row,i)=>row===lastRows[i] || JSON.stringify(row)===JSON.stringify(lastRows[i]));
+    lastRows=state.messages;
+    lastAgent=agent;
+    if(!unchanged){
       const target=JSON.stringify(state.destination && [state.destination.agentId,state.destination.sessionId]);
       const follow=target!==lastDestination || chat.scrollHeight-chat.clientHeight-chat.scrollTop<=32;
       const position=chat.scrollTop,height=chat.scrollHeight;
       const prepended=state.messages.length&&lastFirst&&state.messages[0].id!==lastFirst&&state.messages.some(m=>m.id===lastFirst);
-      lastPaint=painted;lastDestination=target;paint(state.messages);
+      lastDestination=target;paint(state.messages);
       lastFirst=state.messages[0]?.id;
       if(prepended&&target===lastTarget)chat.scrollTop=position+chat.scrollHeight-height;
       else if(follow)toBottom();else chat.scrollTop=position;
@@ -568,14 +584,15 @@ export function createRelayMessenger({document}) {
     nativeSend.textContent = '↑';
   }
   const composerInputs = [document.getElementById('relay-text'),document.getElementById('nims-message')].filter(Boolean);
-  function sizeInput(input) {
-    input.style.height = 'auto';
-    input.style.height = Math.min(120,Math.max(44,input.scrollHeight))+'px';
-  }
   for (const input of composerInputs) {
     input.rows = 1;
+    // Let the ordinary composer's CSS grow and shrink restored drafts too.
+    if (input.id === 'relay-text' && win.getComputedStyle?.(input)?.fieldSizing === 'content') {
+      input.style.height = 'auto';
+      continue;
+    }
     input.style.height = '44px';
-    input.addEventListener('input',()=>sizeInput(input));
+    input.addEventListener('input',()=>sizeFallbackInput(input));
   }
 
   function showOrdinary() {
