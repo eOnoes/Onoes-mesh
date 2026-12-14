@@ -275,16 +275,15 @@ class OnoesMindProvider(MemoryProvider):
             if not self._sdk["agent_home"]._identifier(selected) or self._sdk["ledger"]._secret_category({"record_id":selected}):
                 raise ValueError("invalid selection")
         action,payload = self._validated(request)
-        if selected is not None and "query" in payload:
-            # Filter inside the same ranked search before unrelated notes use its budget.
-            payload["expand_record_id"] = selected
-        elif "query" in payload:
-            # Select passages before long notes exhaust the budget. Keep explicit
-            # expansions and profile reads on their existing full-record paths.
-            payload.setdefault("max_bytes", 4096)
-            payload["brief"] = True
-            if "limit" in payload:
-                payload["limit"] = min(payload["limit"], 3)
+        if "query" in payload:
+            # An expansion must stay within the same top three as the preview.
+            if selected is not None or "limit" in payload:
+                payload["limit"] = min(payload.get("limit", 3), 3)
+            if selected is not None:
+                payload["expand_record_id"] = selected
+            else:
+                payload.setdefault("max_bytes", 4096)
+                payload["brief"] = True
         if invoke is None:
             response = {"ok":True,"result":self._client.call(action,payload)}
         else:

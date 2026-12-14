@@ -54,6 +54,12 @@ def scope(home):
 
 @pytest.fixture(scope="module")
 def fixture(tmp_path_factory):
+    with temporary_homes(tmp_path_factory) as homes:
+        yield homes
+
+
+@contextmanager
+def temporary_homes(tmp_path_factory):
     root = tmp_path_factory.mktemp("native-provider").resolve()
     (root/"store").mkdir()
     database = root/"store/synthetic.sqlite"
@@ -593,7 +599,7 @@ def test_final_tool_budget_counts_escaping_and_never_clips_an_expansion(fixture,
             selected = original[0]["record_id"]
             error = read(max_bytes=1024,expand_record_id=selected)
             assert error == {"ok":False,"code":"record_exceeds_budget"}
-            assert sent[-1] == {"query":"pinwidth","max_bytes":1024,"expand_record_id":selected}
+            assert sent[-1] == {"query":"pinwidth","max_bytes":1024,"expand_record_id":selected,"limit":3}
             full, = read(max_bytes=4096,expand_record_id=selected)["result"]["records"]
             assert full["claim"] == originals[selected] and "excerpt" not in full
         finally:
@@ -624,7 +630,7 @@ def test_bounded_query_uses_one_authorized_passage_and_expands_only_current_hits
             assert calls == [("recall",dict(args,brief=True,limit=3))]
             # Repeating a tight request must not silently widen it to retrieve the note.
             assert not call(manager,"recall",expand_record_id=rid,**args)["ok"]
-            assert calls[-1] == ("recall",dict(args,expand_record_id=rid))
+            assert calls[-1] == ("recall",dict(args,expand_record_id=rid,limit=3))
             assert not call(manager,"recall",query="different",expand_record_id=rid)["ok"]
             row, = call(manager,"recall",query=args["query"],expand_record_id=rid)["result"]["records"]
             assert row["claim"] == text and row["revision_id"] == hit["revision_id"]
@@ -756,21 +762,58 @@ def test_default_query_returns_three_passages_even_when_full_notes_would_not_fit
             chosen = rows[-1]
             selection = {"query":query, "expand_record_id":chosen["record_id"]}
             full, = call(manager, "recall", **selection)["result"]["records"]
-            assert reads[-1] == ("recall", selection) and len(reads) == 2
+            assert reads[-1] == ("recall", dict(selection, limit=3)) and len(reads) == 2
             assert full["claim"] == notes[chosen["record_id"]] and not full.get("excerpt")
             assert full["revision_id"] == chosen["revision_id"] and full["provenance"] == chosen["provenance"]
         finally:
             manager.shutdown_all()
 
-
-def test_unavailable_transport_never_serves_old_memory(fixture):
-    _,server,profiles = fixture
-    with scope(profiles["deep"]["home"]):
+def test_unavailable_transport_never_serves_old_memory(tmp_path_factory):
+    # This case shuts down the service. Keep it independent of module test order.
+    with temporary_homes(tmp_path_factory) as (_,server,profiles), scope(profiles["deep"]["home"]):
         provider,manager = loaded(profiles["deep"])
-        assert "Deepprivate" in json.dumps(call(manager,"recall",query="deepprivate")["result"])
-        server.close()
-        result = manager.prefetch_all("deepprivate")
-        assert result == "" and manager.describe_recall() == ""
-        assert provider.recall_status() is None
-        assert not call(manager,"recall",query="deepprivate")["ok"]
-        manager.shutdown_all()
+        try:
+            assert call(manager,"remember",event_id="offline-check",text="Deepprivate test note")["ok"]
+            assert "Deepprivate" in json.dumps(call(manager,"recall",query="deepprivate")["result"])
+            server.close()
+            result = manager.prefetch_all("deepprivate")
+            assert result == "" and manager.describe_recall() == ""
+            assert provider.recall_status() is None
+            assert not call(manager,"recall",query="deepprivate")["ok"]
+        finally:
+            manager.shutdown_all()
+
+
+def test_expansion_tracks_current_revision_and_visible_query_window(fixture):
+    _, _, profiles = fixture
+    with scope(profiles["echo"]["home"]):
+        _, manager = loaded(profiles["echo"])
+        try:
+            query = "juniper spacer"
+            saved = call(manager, "remember", event_id="spacer-start", text="Juniper spacer 0.11 mm")
+            key = saved["receipt"]["record_id"]
+            hit, = call(manager, "recall", query=query)["result"]["records"]
+            assert hit["record_id"] == key
+            assert call(manager, "correct", event_id="spacer-update", record_id=key,
+                        expected_revision_id=hit["revision_id"], text="Juniper spacer 0.24 mm")["ok"]
+            selection = dict(query=query, expand_record_id=key)
+            updated, = call(manager, "recall", **selection)["result"]["records"]
+            assert updated["record_id"] == key and updated["claim"] == "Juniper spacer 0.24 mm"
+            assert updated["revision_id"] != hit["revision_id"]
+            assert updated["provenance"] and updated["provenance"] != hit["provenance"]
+            for index in range(3):
+                assert call(manager, "remember", event_id=f"spacer-{index}",
+                            text=f"Juniper spacer sample {index}")["ok"]
+                if index == 0:
+                    assert not call(manager, "recall", limit=1, **selection)["ok"]
+                    assert call(manager, "recall", limit=2, **selection)["result"]["records"] == [updated]
+            for options in ({}, {"limit":20}):
+                visible = call(manager, "recall", query=query, **options)["result"]["records"]
+                assert len(visible) == 3 and all(row["record_id"] != key for row in visible)
+                assert call(manager, "recall", **selection, **options) == {
+                    "ok":False, "code":"record_not_in_current_results"}
+            # A more precise query should recover the same current note.
+            result = call(manager, "recall", query="juniper spacer 24", expand_record_id=key)
+            assert result["result"]["records"] == [updated]
+        finally:
+            manager.shutdown_all()
