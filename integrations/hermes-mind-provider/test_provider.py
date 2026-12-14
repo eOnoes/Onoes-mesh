@@ -524,6 +524,82 @@ def test_imported_curated_context_comes_from_mind_after_native_files_retire(fixt
         finally:manager.shutdown_all()
 
 
+def test_tight_budget_keeps_rank_and_never_discards_source_details(fixture,monkeypatch):
+    _,_,profiles = fixture
+    with scope(profiles["echo"]["home"]):
+        provider,manager = loaded(profiles["echo"])
+        try:
+            # Build a valid received snapshot, then exercise the formatting
+            # boundary with long escaped references and no additional reads.
+            assert call(manager,"remember",event_id="fit-marker",text="fitmarker 0.33 mm")["ok"]
+            snapshot = provider._client.call("recall",{"query":"fitmarker","brief":True})
+            first, = snapshot["records"]
+            second = {**first, "record_id":"rec_second", "provenance":[{"ref":"<link>" * 55}]}
+            snapshot["records"].append(second)
+            before = canonical(snapshot)
+            calls = []
+            def capture(*args):
+                calls.append(args)
+                return snapshot
+            monkeypatch.setattr(provider._client,"call",capture)
+            result = call(manager,"recall",query="fitmarker",max_bytes=1536)["result"]
+            assert result["truncated"] and len(calls) == 1
+            row, = result["records"]
+            assert row["record_id"] == first["record_id"] and row["provenance"] == first["provenance"]
+            assert canonical(snapshot) == before
+            snapshot["records"] = [second]
+            assert call(manager,"recall",query="fitmarker",max_bytes=1024) == {
+                "ok":False,"code":"preview_exceeds_budget"}
+            assert len(calls) == 2
+        finally:
+            manager.shutdown_all()
+
+
+def test_final_tool_budget_counts_escaping_and_never_clips_an_expansion(fixture,monkeypatch):
+    _,_,profiles = fixture
+    with scope(profiles["echo"]["home"]):
+        provider,manager = loaded(profiles["echo"])
+        try:
+            originals = {}
+            for i in range(3):
+                text = "<row>v</row> " * 12 + f"pinwidth fit 0.2{i} mm " + "<row>v</row> " * 12
+                saved = call(manager,"remember",event_id=f"escaped-note-{i}",text=text)
+                originals[saved["receipt"]["record_id"]] = text
+            sent = []
+            real = provider._client.call
+            def trace(action,payload):
+                sent.append(dict(payload))
+                return real(action,payload)
+            monkeypatch.setattr(provider._client,"call",trace)
+            def read(**options):
+                count = len(sent)
+                raw = manager.handle_tool_call("onoes_memory",dict(action="recall",query="pinwidth",**options))
+                assert len(sent) == count+1
+                assert "<" not in raw and ">" not in raw
+                if "max_bytes" in options:
+                    assert len(raw.encode("utf-8")) <= options["max_bytes"]
+                return json.loads(raw)
+            original = read()["result"]["records"]
+            assert len(original) == 3
+            for budget in (1024,1536,2048,4096):
+                result = read(max_bytes=budget)["result"]
+                assert result["truncated"] and result["source_snapshot_id"]
+                assert result["records"]
+                for row,expected in zip(result["records"],original):
+                    for name in ("record_id","revision_id","provenance"):
+                        assert row[name] == expected[name]
+                    assert row["excerpt"] and "pinwidth fit 0.2" in row["claim"]
+                    assert row["claim"].strip("\u2026") in originals[row["record_id"]]
+            selected = original[0]["record_id"]
+            error = read(max_bytes=1024,expand_record_id=selected)
+            assert error == {"ok":False,"code":"record_exceeds_budget"}
+            assert sent[-1] == {"query":"pinwidth","max_bytes":1024}
+            full, = read(max_bytes=4096,expand_record_id=selected)["result"]["records"]
+            assert full["claim"] == originals[selected] and "excerpt" not in full
+        finally:
+            manager.shutdown_all()
+
+
 def test_bounded_query_uses_one_authorized_passage_and_expands_only_current_hits(fixture,monkeypatch):
     _,_,profiles = fixture
     with scope(profiles["echo"]["home"]):

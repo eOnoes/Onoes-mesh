@@ -73,6 +73,32 @@ def _recall_view(snapshot, query, selected):
     return {"ok":True, "result":view}
 
 
+def _recall_wire(snapshot, query, selected, budget):
+    """Count the actual UTF-8 tool result, including JSON and markup escapes."""
+    reply = _recall_view(snapshot, query, selected)
+    raw = wire(reply)
+    if budget is None or len(raw.encode("utf-8")) <= budget:
+        return raw
+    if selected is not None:
+        # Never pass off an excerpt as a full record for correction.
+        return wire({"ok":False,"code":"record_exceeds_budget"})
+
+    view = reply["result"]
+    records = view["records"]
+    view["truncated"] = True
+    # At most three hits. Keep the original order and all provenance. Try
+    # shorter excerpts before dropping the lowest-ranked hit. No extra read.
+    short = [{**row, "claim":_excerpt(row["claim"], query, width=64), "excerpt":True}
+             for row in records]
+    for count in range(len(records), 0, -1):
+        for rows in (records, short):
+            view["records"] = rows[:count]
+            raw = wire(reply)
+            if len(raw.encode("utf-8")) <= budget:
+                return raw
+    return wire({"ok":False,"code":"preview_exceeds_budget"})
+
+
 class OnoesMindProvider(MemoryProvider):
     def __init__(self):
         self._profile = self._sdk = self._client = self._journal = None
@@ -259,7 +285,7 @@ class OnoesMindProvider(MemoryProvider):
             response = invoke({"action":action, **payload})
         if not response.get("ok"):
             return wire(response)
-        return wire(_recall_view(response["result"], payload.get("query"), selected))
+        return _recall_wire(response["result"], payload.get("query"), selected, payload.get("max_bytes"))
 
     def handle_tool_call(self, tool_name, args, **kwargs):
         try:
