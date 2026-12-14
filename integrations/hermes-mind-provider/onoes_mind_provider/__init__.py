@@ -59,9 +59,13 @@ def _recall_view(snapshot, query, selected):
     else:
         records = []
         for row in rows[:3]:
-            excerpt = _excerpt(row["claim"], query)
-            records.append(row if excerpt == row["claim"] else
-                           {**row, "claim":excerpt, "excerpt":True})
+            if "excerpt" in row:
+                # A bounded search never promotes a passage into a full note.
+                records.append({**row, "claim":_excerpt(row["excerpt"], query), "excerpt":True})
+            else:
+                excerpt = _excerpt(row["claim"], query)
+                records.append(row if excerpt == row["claim"] else
+                               {**row, "claim":excerpt, "excerpt":True})
     view = dict(snapshot, schema="onoes-memory-view/v1", records=records,
                 truncated=snapshot["truncated"] or len(records) < len(rows)
                 or any(r.get("excerpt") for r in records))
@@ -168,7 +172,8 @@ class OnoesMindProvider(MemoryProvider):
             "Read or update your private Onoes-Mind home. Always send action. Omit unused fields. "
             "recall: optional query, kind (memory/profile/all), match_mode (any requires query), limit, max_bytes. "
             "Search a few keywords for up to three short matches. With no query, preview profile entries. "
-            "For one full record, repeat the search with expand_record_id from that result. "
+            "For a tight search use query and max_bytes. For the full note, repeat the query "
+            "with expand_record_id from that result and omit max_bytes. "
             "Never replace a whole record based on an excerpt. "
             "remember: require event_id and text. Optional kind (memory/profile only). "
             "correct: require event_id, record_id, expected_revision_id and new replacement text. "
@@ -234,30 +239,34 @@ class OnoesMindProvider(MemoryProvider):
             return {"ok":False,"code":"receipt_not_persisted","event_id":value["event_id"],"outcome_uncertain":True}
         return {"ok":True,"receipt":result}
 
-    def _recall(self, args, invoke):
-        # Expansion is a display option. Validate it locally, then pass every
-        # other field through the normal platform validator and home guard.
+    def _recall(self, args, invoke=None):
+        # Validate the public contract before adding any internal reader fields.
         request = dict(args)
         selected = None
         if "expand_record_id" in request:
             selected = request.pop("expand_record_id")
             if not self._sdk["agent_home"]._identifier(selected) or self._sdk["ledger"]._secret_category({"record_id":selected}):
                 raise ValueError("invalid selection")
-        response = invoke(request)
+        action,payload = self._validated(request)
+        if selected is None and "query" in payload and "max_bytes" in payload:
+            # Clip at the store before a long note can exhaust the entire response.
+            payload["brief"] = True
+            if "limit" in payload:
+                payload["limit"] = min(payload["limit"], 3)
+        if invoke is None:
+            response = {"ok":True,"result":self._client.call(action,payload)}
+        else:
+            response = invoke({"action":action, **payload})
         if not response.get("ok"):
             return wire(response)
-        return wire(_recall_view(response["result"], request.get("query"), selected))
-
-    def _read_home(self, request):
-        action,payload = self._validated(request)
-        return {"ok":True,"result":self._client.call(action,payload)}
+        return wire(_recall_view(response["result"], payload.get("query"), selected))
 
     def handle_tool_call(self, tool_name, args, **kwargs):
         try:
             self._guard(kwargs.get("hermes_home"))
             if tool_name != "onoes_memory":raise ValueError("unsupported tool")
             if isinstance(args,dict) and args.get("action") == "recall":
-                return self._recall(args, self._read_home)
+                return self._recall(args)
             action,payload = self._validated(args)
             with self._journal.hold():
                 if action == "pending":

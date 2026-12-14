@@ -524,6 +524,71 @@ def test_imported_curated_context_comes_from_mind_after_native_files_retire(fixt
         finally:manager.shutdown_all()
 
 
+def test_bounded_query_uses_one_authorized_passage_and_expands_only_current_hits(fixture,monkeypatch):
+    _,_,profiles = fixture
+    with scope(profiles["echo"]["home"]):
+        provider,manager = loaded(profiles["echo"])
+        try:
+            text = "irrelevant background " * 240 + "\nAspen hinge gap 0.21 mm.\nUnrelated footer."
+            saved = call(manager,"remember",event_id="bounded-hinge",text=text)
+            rid = saved["receipt"]["record_id"]
+            calls = []
+            real = provider._client.call
+            def traced(action, payload):
+                calls.append((action,dict(payload)))
+                return real(action,payload)
+            monkeypatch.setattr(provider._client,"call",traced)
+            args = dict(query="aspen hinge",max_bytes=1024,limit=5,kind="memory")
+            result = call(manager,"recall",**args)["result"]
+            assert len(result["records"]) == 1
+            hit, = result["records"]
+            assert hit["claim"] == "Aspen hinge gap 0.21 mm."
+            assert hit["record_id"] == rid and hit["excerpt"] is True and hit["provenance"]
+            assert result["truncated"] and result["source_snapshot_id"]
+            assert calls == [("recall",dict(args,brief=True,limit=3))]
+            # Repeating a tight request must not silently widen it to retrieve the note.
+            assert not call(manager,"recall",expand_record_id=rid,**args)["ok"]
+            assert calls[-1] == ("recall",args)
+            assert not call(manager,"recall",query="different",expand_record_id=rid)["ok"]
+            row, = call(manager,"recall",query=args["query"],expand_record_id=rid)["result"]["records"]
+            assert row["claim"] == text and row["revision_id"] == hit["revision_id"]
+            assert row["provenance"] == hit["provenance"]
+            assert call(manager,"correct",record_id=rid,event_id="bounded-revision",
+                        expected_revision_id=row["revision_id"],text="Birch hinge gap 0.22 mm.")["ok"]
+            assert not call(manager,"recall",**args)["result"]["records"]
+            assert not call(manager,"recall",query=args["query"],expand_record_id=rid)["ok"]
+            updated, = call(manager,"recall",query="birch",limit=1,max_bytes=1024)["result"]["records"]
+            assert "0.22 mm" in updated["claim"] and updated["revision_id"] != row["revision_id"]
+            assert calls[-1][1]["limit"] == 1
+            assert call(manager,"forget",record_id=rid,event_id="bounded-forget",
+                        expected_revision_id=updated["revision_id"])["ok"]
+            assert not call(manager,"recall",query="birch",max_bytes=1024)["result"]["records"]
+        finally:
+            manager.shutdown_all()
+
+
+def test_hermes_budget_does_not_expose_internal_sdk_selectors(fixture,monkeypatch):
+    _,_,profiles = fixture
+    with scope(profiles["echo"]["home"]):
+        provider,manager = loaded(profiles["echo"])
+        try:
+            calls = []
+            def offline(action,payload):
+                calls.append((action,payload))
+                raise OSError("fixture offline")
+            monkeypatch.setattr(provider._client,"call",offline)
+            for invalid in ({"record_id":"test-id"},{"brief":True},{"query":"a","brief":False},
+                            {"query":"a","limit":21},{"query":"a","limit":True}):
+                assert not call(manager,"recall",max_bytes=1024,**invalid)["ok"]
+            assert calls == []
+            assert not call(manager,"recall",query="hinge",max_bytes=1024)["ok"]
+            assert calls == [("recall",dict(query="hinge",max_bytes=1024,brief=True))]
+            assert not call(manager,"recall",max_bytes=1024)["ok"]
+            assert calls[-1] == ("recall",{"max_bytes":1024})
+        finally:
+            manager.shutdown_all()
+
+
 def test_session_preview_finds_clustered_terms_in_one_window(fixture):
     _,_,profiles = fixture
     with scope(profiles["nims"]["home"]):
