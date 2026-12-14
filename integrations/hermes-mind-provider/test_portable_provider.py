@@ -116,6 +116,23 @@ def test_real_native_loader_manager_prefetch_correct_forget_and_no_raw_ingestion
         finally:
             manager.shutdown_all()
 
+def check_crowded_previews(recall, notes, requests):
+    """Both ordinary and explicitly bounded queries must find the third long note."""
+    for options in ({}, {'max_bytes': 4096}):
+        before = len(requests)
+        raw = recall({'action': 'recall', 'query': 'orion latch', **options})
+        assert len(requests) == before + 1
+        assert len(raw.encode('utf-8')) <= 4096
+        result = json.loads(raw)['result']
+        rows = result['records']
+        assert result['truncated'] and len(rows) == 3
+        assert {row['record_id'] for row in rows} == set(notes)
+        assert all(row['excerpt'] and row['provenance'] and 'clearance' in row['claim'] for row in rows)
+        if not options:
+            default_rows = rows
+    return default_rows
+
+
 def test_native_crowded_search_opens_only_the_selected_match(profile, tls_home):
     with scope(profile['home']):
         _, manager = loaded(profile)
@@ -126,9 +143,9 @@ def test_native_crowded_search_opens_only_the_selected_match(profile, tls_home):
                 saved = call(manager, 'remember', event_id=f'native-note-{i}', text=text)
                 notes[saved['receipt']['record_id']] = text
             query = 'orion latch'
-            rows = call(manager, 'recall', query=query, max_bytes=4096)['result']['records']
-            assert len(rows) == 3
             requests = tls_home[2]['requests']
+            rows = check_crowded_previews(
+                lambda args: manager.handle_tool_call('onoes_memory', args), notes, requests)
             for hit in rows:
                 before = len(requests)
                 selected = hit['record_id']
@@ -136,6 +153,7 @@ def test_native_crowded_search_opens_only_the_selected_match(profile, tls_home):
                 assert len(requests) == before + 1
                 row, = result['result']['records']
                 assert row['claim'] == notes[selected] and not row.get('excerpt')
+                assert row['revision_id'] == hit['revision_id']
                 assert row['provenance'] == hit['provenance']
             assert not call(manager, 'recall', query=query, limit=2, expand_record_id=selected)['ok']
         finally:

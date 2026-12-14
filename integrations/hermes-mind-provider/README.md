@@ -35,8 +35,12 @@ brief argument. No real gateway, private profile or model is needed.
   (at most 280 characters). Without a query, only the first section is shown.
   A preview favors the passage containing the most distinct query terms within
   the limit, then the tightest group of hits. Ties keep the first passage.
-  This only changes what the model sees within each hit. The reader still
-  returns the same authorized records in the same order and byte budget.
+  Ordinary keyword recall asks Mind for passages before full notes can crowd
+  out later hits. The default tool reply fits within 4,096 UTF-8 bytes,
+  including metadata. An explicit byte limit still applies. A short preview
+  can omit a later correction even when only one note matched.
+  Use distinctive project and part identifiers. Check the current note before
+  acting on a value that may have changed.
   The view retains record, revision, provenance and source snapshot identifiers.
   To read a full entry before editing, repeat the query with expand_record_id.
   Only an exact hit in a fresh authorized result can be expanded. Missing,
@@ -403,9 +407,16 @@ source paths and reader packages above, use the Hermes interpreter.
 python -B -m pytest -q -rs -p no:cacheprovider test_portable_provider.py test_native_shared_reader.py
 ```
 
-For the compact reader use Mind `516e182` with the matching provider sources.
-Expect 12 passing cases and zero skips. Windows can verify the protocol
-separately, but cannot qualify POSIX custody or the Linux launcher.
+Use Mind `a43651b` for this rehearsal. Expect 12 passing cases and zero skips.
+The crowded search test checks both a normal query and an explicit 4,096-byte
+limit, then verifies the content, revision and provenance of each expanded hit.
+Windows can verify the protocol separately. Linux must verify POSIX file
+permissions and the native launcher.
+
+Upgrade the Mind service before enabling default passages on a client.
+Verify an ordinary query and one selected expansion. If the service rejects
+the request, keep the error visible. Restore the previous client before
+rolling back the service. Do not retry with an unrestricted query.
 
 Native MCP discovery/cleanup is profile scoped. Retire the selected connection
 with its explicit registry scope and name; an unscoped name-only shutdown does
