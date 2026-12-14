@@ -2,6 +2,7 @@
 import os
 import re
 import unicodedata
+from collections import OrderedDict
 from pathlib import Path
 
 from agent.memory_provider import MemoryProvider
@@ -24,15 +25,28 @@ def _excerpt(text, query, width=280):
         return "".join(c for c in unicodedata.normalize("NFD", word.casefold())
                        if not unicodedata.combining(c))
     words = {fold(w) for w in re.findall(r"[^\W_]+", query)}
-    def score(part):
-        return len(words.intersection(fold(w) for w in re.findall(r"[^\W_]+", part)))
-    best = max(sections, key=score)
-    if not score(best):
-        # FTS may fold accents differently. Never substitute unrelated lead text.
-        return ""
-    hit = next(m.start() for m in re.finditer(r"[^\W_]+", best) if fold(m.group()) in words)
-    start = max(0, hit - width // 3)
-    return best[start:start + width]
+    # Score only terms that fit together in the displayed window. The last
+    # occurrence of each term gives the tightest span ending at this hit.
+    best_score, preview = (0, 0), ""
+    for part in sections:
+        hits = OrderedDict()
+        for match in re.finditer(r"[^\W_]+", part):
+            term = fold(match.group())
+            if term not in words:
+                continue
+            hits[term] = match.start()
+            hits.move_to_end(term)
+            while len(hits) > 1 and match.end() - next(iter(hits.values())) > width:
+                hits.popitem(last=False)
+            first = next(iter(hits.values()))
+            span = match.end() - first
+            score = (len(hits), -span if len(hits) > 1 else 0)
+            if score > best_score:
+                best_score = score
+                padding = min(width // 3, max(0, width - span))
+                start = max(0, first - padding)
+                preview = part[start:start + width]
+    return preview
 
 
 def _recall_view(snapshot, query, selected):

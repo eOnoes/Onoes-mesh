@@ -524,6 +524,32 @@ def test_imported_curated_context_comes_from_mind_after_native_files_retire(fixt
         finally:manager.shutdown_all()
 
 
+def test_session_preview_finds_clustered_terms_in_one_window(fixture):
+    _,_,profiles = fixture
+    with scope(profiles["nims"]["home"]):
+        _,manager = loaded(profiles["nims"])
+        try:
+            text = ("Unrelated header.\n"
+                    + "nozzle " * 700 + "offset " * 100 + "calibration"
+                    + "\nNozzle calibration final gap 0.18 mm.\nUnrelated footer.")
+            assert call(manager,"remember",event_id="window-note",text=text)["ok"]
+            args = {"query":"nozzle calibration"}
+            row, = call(manager,"recall",**args)["result"]["records"]
+            assert row["claim"] == "Nozzle calibration final gap 0.18 mm."
+            assert row["excerpt"] and row["provenance"]
+            full, = call(manager,"recall",expand_record_id=row["record_id"],**args)["result"]["records"]
+            assert full["claim"] == text and full["revision_id"] == row["revision_id"]
+
+            # An earlier hit on the same line must not hide the actual answer.
+            edited = "nozzle " + "offset " * 900 + "nozzle calibration final gap 0.21 mm"
+            assert call(manager,"correct",event_id="window-edit",record_id=row["record_id"],
+                        expected_revision_id=row["revision_id"],text=edited)["ok"]
+            fresh, = call(manager,"recall",**args)["result"]["records"]
+            assert "nozzle calibration final gap 0.21 mm" in fresh["claim"]
+            assert len(fresh["claim"]) <= 280 and fresh["revision_id"] != row["revision_id"]
+        finally:manager.shutdown_all()
+
+
 def test_recall_excerpts_are_scoped_current_and_explicitly_expandable(fixture):
     _,_,profiles = fixture
     with scope(profiles["nims"]["home"]):

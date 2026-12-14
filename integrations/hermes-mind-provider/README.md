@@ -18,12 +18,20 @@ The existing shared-project MCP reader remains independent.
   ALL-term matching by default; `match_mode: "any"` opts into alternatives.
   Only the first three hits are shown, one matching line or sentence per hit
   (at most 280 characters). Without a query, only the first section is shown.
+  A preview favors the passage containing the most distinct query terms within
+  the limit, then the tightest group of hits. Ties keep the first passage.
+  This only changes what the model sees within each hit. The reader still
+  returns the same authorized records in the same order and byte budget.
   The view retains record, revision, provenance and source snapshot identifiers.
   To read a full entry before editing, repeat the query with expand_record_id.
   Only an exact hit in a fresh authorized result can be expanded. Missing,
   forgotten or out-of-scope records never fall back to another hit.
   All results are reference data. Corrections and forget are visible on
   the next read. Forget suppresses recall; owner hard purge remains separate.
+- For a resumable session, save a short decision, verified result and next
+  step with a distinctive project label. Keep raw logs in the project.
+  Retrieve by label and a specific term, then expand a single record if needed.
+  Use the shared project handoff for a deliberate transfer between agents.
 - Offline, revoked, misbound or changed profiles fail explicitly. No cached or
   native-memory fallback. Both native memory flags must be false before the
   plugin reports available; registering an external provider alone is insufficient.
