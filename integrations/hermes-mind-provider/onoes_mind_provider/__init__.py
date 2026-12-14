@@ -198,8 +198,9 @@ class OnoesMindProvider(MemoryProvider):
             "Read or update your private Onoes-Mind home. Always send action. Omit unused fields. "
             "recall: optional query, kind (memory/profile/all), match_mode (any requires query), limit, max_bytes. "
             "Search a few keywords for up to three short matches. With no query, preview profile entries. "
-            "For a tight search use query and max_bytes. For the full note, repeat the query "
-            "with expand_record_id from that result and omit max_bytes. "
+            "Query previews default to 4096 bytes. An excerpt can omit a later correction. "
+            "Before relying on a clipped decision, repeat the same search with expand_record_id "
+            "from that result and omit max_bytes for the full note. "
             "Never replace a whole record based on an excerpt. "
             "remember: require event_id and text. Optional kind (memory/profile only). "
             "correct: require event_id, record_id, expected_revision_id and new replacement text. "
@@ -277,8 +278,10 @@ class OnoesMindProvider(MemoryProvider):
         if selected is not None and "query" in payload:
             # Filter inside the same ranked search before unrelated notes use its budget.
             payload["expand_record_id"] = selected
-        if selected is None and "query" in payload and "max_bytes" in payload:
-            # Clip at the store before a long note can exhaust the entire response.
+        elif "query" in payload:
+            # Select passages before long notes exhaust the budget. Keep explicit
+            # expansions and profile reads on their existing full-record paths.
+            payload.setdefault("max_bytes", 4096)
             payload["brief"] = True
             if "limit" in payload:
                 payload["limit"] = min(payload["limit"], 3)

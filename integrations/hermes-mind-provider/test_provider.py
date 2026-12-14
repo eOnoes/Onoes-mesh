@@ -723,6 +723,46 @@ def test_recall_excerpts_are_scoped_current_and_explicitly_expandable(fixture):
         finally:manager.shutdown_all()
 
 
+def test_default_query_returns_three_passages_even_when_full_notes_would_not_fit(fixture, monkeypatch):
+    _, _, profiles = fixture
+    with scope(profiles["nims"]["home"]):
+        provider, manager = loaded(profiles["nims"])
+        try:
+            notes = {}
+            for number in range(3):
+                body = ("Other background. " * 390 +
+                        f"\nMaple bracket trial {number} proposal 0.24 mm.\n" +
+                        "More context. " * 25 + "\nFinal fit 0.32 mm.")
+                saved = call(manager, "remember", event_id=f"maple-default-{number}", text=body)
+                assert saved["ok"]
+                notes[saved["receipt"]["record_id"]] = body
+            reads = []
+            original = provider._client.call
+            def traced(action, payload):
+                reads.append((action, dict(payload)))
+                return original(action, payload)
+            monkeypatch.setattr(provider._client, "call", traced)
+            assert provider.prefetch("Maple bracket") == "" and not reads
+            query = "Maple bracket"
+            raw = manager.handle_tool_call("onoes_memory", {"action":"recall", "query":query})
+            result = json.loads(raw)["result"]
+            rows = result["records"]
+            assert len(rows) == 3
+            assert len(raw.encode("utf-8")) <= 4096
+            assert {r["record_id"] for r in rows} == set(notes)
+            assert result["truncated"] and all(r["excerpt"] and r["provenance"] for r in rows)
+            assert all("Maple bracket" in r["claim"] and "Other background" not in r["claim"] for r in rows)
+            assert reads == [("recall", {"query":query,"brief":True,"max_bytes":4096})]
+            chosen = rows[-1]
+            selection = {"query":query, "expand_record_id":chosen["record_id"]}
+            full, = call(manager, "recall", **selection)["result"]["records"]
+            assert reads[-1] == ("recall", selection) and len(reads) == 2
+            assert full["claim"] == notes[chosen["record_id"]] and not full.get("excerpt")
+            assert full["revision_id"] == chosen["revision_id"] and full["provenance"] == chosen["provenance"]
+        finally:
+            manager.shutdown_all()
+
+
 def test_unavailable_transport_never_serves_old_memory(fixture):
     _,server,profiles = fixture
     with scope(profiles["deep"]["home"]):
