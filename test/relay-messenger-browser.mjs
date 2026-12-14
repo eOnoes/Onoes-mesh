@@ -65,6 +65,22 @@ try{
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto('http://127.0.0.1:'+server.address().port);
     const badge=page.locator('#relay-agent-toggle'),menus=page.locator('#relay-history-toggle');
+    const jumpWithoutOverlap=async transcript=>{
+      const latest=page.locator('#relay-messenger-latest');
+      await transcript.evaluate(el=>el.scrollTop=0);
+      await latest.waitFor({state:'visible',timeout:2000});
+      const target=await latest.boundingBox();
+      assert.ok(target.width>=44 && target.height>=44,'Jump has a touch-sized target');
+      for(const other of [transcript,menus,badge,page.locator('.relay-messenger-title')]){
+        const rect=await other.boundingBox();
+        if(!rect)continue;
+        assert.ok(target.x+target.width<=rect.x || rect.x+rect.width<=target.x ||
+          target.y+target.height<=rect.y || rect.y+rect.height<=target.y,
+          'Jump must not cover the transcript or navigation at '+width+'px: '+other);
+      }
+      if(coarse)await latest.tap();else await latest.click();
+      await latest.waitFor({state:'hidden'});
+    };
     await badge.waitFor();assert.equal(await badge.textContent(),'Choose agent');
     const choose=async id=>{
       await badge.click();await page.locator('#relay-agent-drawer[open]').waitFor();
@@ -173,8 +189,7 @@ try{
     const nativeGeometry=await native.evaluate(el=>({height:el.clientHeight,scroll:el.scrollHeight,top:el.scrollTop,body:el.parentElement.getBoundingClientRect().height,root:document.getElementById('relay-nims-chats').getBoundingClientRect().height}));
     console.log(JSON.stringify({width,nativeGeometry}));
     await page.screenshot({path:proof+'/native-layout-'+width+'.png'});
-    await native.evaluate(el=>el.scrollTop=0);
-    const latest=page.locator('#relay-messenger-latest');await latest.waitFor({state:'visible',timeout:2000});await latest.click();
+    await jumpWithoutOverlap(native);
     await page.waitForFunction(()=>{const e=document.querySelector('[data-nims-history]');return e.scrollHeight-e.clientHeight-e.scrollTop<3;});
     await menus.click();await page.locator('[data-nims-new]').click();
     await page.locator('#relay-history-drawer').waitFor({state:'hidden'});
@@ -183,7 +198,7 @@ try{
     assert.equal(await nativeInput.inputValue(),'Unsent Nims draft');
     await choose('echo');assert.equal(await input.inputValue(),'Unsent Echo draft');
     const ordinary=page.locator('#relay-chat');
-    await ordinary.evaluate(el=>el.scrollTop=0);await latest.waitFor({state:'visible',timeout:2000});await latest.click();
+    await jumpWithoutOverlap(ordinary);
     await page.waitForFunction(()=>{const e=document.getElementById('relay-chat');return e.scrollHeight-e.clientHeight-e.scrollTop<3;});
     await ordinary.evaluate(el=>el.scrollTop=150);await menus.click();await page.keyboard.press('Escape');
     await page.locator('#relay-history-drawer').waitFor({state:'hidden'});
@@ -196,6 +211,7 @@ try{
     assert.ok(await ordinary.evaluate(e=>e.scrollTop)>150,'Older history preserves passage after prepend');
     await page.evaluate(()=>{visualViewport.height=Math.min(360,innerHeight);visualViewport.dispatchEvent(new Event('resize'));});
     await page.waitForFunction(()=>Math.abs(document.querySelector('.relay-messenger').getBoundingClientRect().height-Math.min(360,innerHeight))<2);
+    await jumpWithoutOverlap(ordinary);
     const keyboard=await page.locator('#relay-form').boundingBox();
     assert.ok(keyboard.y+keyboard.height<=Math.min(360,height)+2,'Composer rises with viewport');
     await page.evaluate(()=>{visualViewport.height=innerHeight;visualViewport.dispatchEvent(new Event('resize'));});
@@ -220,7 +236,7 @@ try{
     assert.equal(await page.evaluate(()=>window.fixtureBack),1,'Locked workspace navigation remains reachable');
     assert.equal(await page.evaluate(()=>window.fixtureWrites.length),0);
     assert.deepEqual(errors,[]);
-    results.push({width,height,coarse,actionChecks,banner,geometry,nativePickerWithoutLegacyEntry:true,bothJumpArrows:true,draftsPreserved:true,olderReadingPosition:true,savedChatSwitching:true,keyboardCheck:'simulated visualViewport event, not physical keyboard',privacyCleared:true,newChatCancelledWithoutWrite:true,pageErrors:0});
+    results.push({width,height,coarse,actionChecks,banner,geometry,nativePickerWithoutLegacyEntry:true,bothJumpArrows:true,jumpClearOfText:true,draftsPreserved:true,olderReadingPosition:true,savedChatSwitching:true,keyboardCheck:'simulated visualViewport event, not physical keyboard',privacyCleared:true,newChatCancelledWithoutWrite:true,pageErrors:0});
     await page.close();
   }
   await writeFile(proof+'/BROWSER.json',JSON.stringify({passed:true,scope:'SYNTHETIC candidate: actual UI/core/DOM, local fixture requests only',liveServiceContact:false,modelCalls:0,results},null,2));

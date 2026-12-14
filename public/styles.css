@@ -1592,7 +1592,10 @@ body:has(#panel-relay:not([hidden]) .relay-messenger){overflow:hidden}
 #panel-relay:has(.relay-messenger) [data-nims-compose] button{grid-column:2;min-height:44px;width:44px;padding:0}
 #panel-relay:has(.relay-messenger) [data-nims-new-form]{max-height:min(60vh,360px);overflow-y:auto}
 #panel-relay:has(.relay-messenger) [data-nims-new-form] .actions{flex-wrap:wrap}
-#relay-messenger-latest{position:absolute;right:16px;bottom:120px;width:44px;height:44px;border-radius:50%;z-index:2;display:flex;align-items:center;justify-content:center;background:var(--accent,var(--blue));color:var(--bg);border:1px solid var(--border);scroll-behavior:auto}
+/* Reserve a second 44px control and the 8px gap beside the history menu. */
+.relay-messenger:has(#relay-messenger-latest:not([hidden])) .relay-messenger-header{grid-template-columns:96px minmax(0,1fr) auto}
+.relay-messenger-header #relay-history-toggle{justify-self:start;width:44px}
+#relay-messenger-latest{position:absolute;left:64px;top:calc(8px + env(safe-area-inset-top));width:44px;height:44px;border-radius:50%;z-index:2;display:flex;align-items:center;justify-content:center;background:var(--accent,var(--blue));color:var(--bg);border:1px solid var(--border);scroll-behavior:auto}
 .relay-messenger-drawer{position:fixed;top:0px;right:0;left:auto;margin:0;width:min(360px,88vw);height:100dvh;max-height:100dvh;padding:0;border:1px solid var(--border);background:var(--surface);color:var(--ink);overflow-x:hidden;transform:translateX(100%);transition:transform 180ms ease}
 #relay-history-drawer{left:0;right:auto;transform:translateX(-100%)}
 .relay-messenger-drawer[open]{display:flex;flex-direction:column;transform:translateX(0)}
