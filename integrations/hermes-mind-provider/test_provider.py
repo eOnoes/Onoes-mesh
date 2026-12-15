@@ -824,7 +824,8 @@ def test_private_preview_keeps_the_numbered_part_over_common_project_words(fixtu
     with scope(profiles["nims"]["home"]):
         _, manager = loaded(profiles["nims"])
         try:
-            for i, part in enumerate(("tray05", "105", "tray-05", "tray_05", "tray/05")):
+            for i, part in enumerate(("tray05", "105", "tray-05", "tray_05", "tray/05",
+                                      "0.15", "v1.2", "Qwen3.8", "2.13.1", "0.3mm")):
                 project = "Orion" + chr(65 + i)
                 note = f"{project} latch {part}1 needs 1.0 mm.\n{part.upper()} needs 0.3 mm."
                 assert call(manager, "remember", event_id=f"part-{i}", text=note)["ok"]

@@ -27,6 +27,8 @@ def _excerpt(text, query, width=280):
     # Preserve numbered parts like tray-05 as one preview term. Keep the
     # original word boundaries for ordinary queries such as "tray" alone.
     term_pattern = r"[^\W_]+"
+    if re.search(r"\d\.\d", query):
+        term_pattern += r"(?:(?<=\d)\.\d[^\W_]*)*"
     if re.search(r"[^\W_][-_/]\d+(?![^\W_])", query):
         term_pattern += r"(?:[-_/]\d+(?![^\W_]))*"
     words = {fold(w) for w in re.findall(term_pattern, query)}
