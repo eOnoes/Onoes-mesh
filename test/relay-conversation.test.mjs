@@ -170,6 +170,46 @@ test('Paged history keeps older messages through polling and preserves the pinne
  assert.equal(f.receipts.size,0);assert.equal(f.storage.size,0);
 });
 
+test('A complete refresh replaces cached rows and retires the old paging cursor without losing the draft',async()=>{
+ const f=fixture();
+ const page=(ids,more)=>({messages:ids.map(id=>({id,t:'Row '+id})),oldest_id:ids[0],newest_id:ids.at(-1),has_more:more});
+ f.setHistory(page([31,35,38],true));
+ await f.ready();
+ f.core.setDraft('unsent');
+ f.setHistory(page([15,21],true));
+ await f.core.loadOlder();
+ assert.deepEqual(f.core.state().messages.map(m=>m.id),['15','21','31','35','38']);
+ f.setHistory(page([35,38],false));
+ await f.core.refresh();
+ const state=f.core.state();
+ assert.deepEqual(state.messages.map(m=>m.id),['35','38']);
+ assert.equal(state.hasOlder,false);
+ const reads=f.calls.length;
+ await f.core.loadOlder();
+ assert.equal(f.calls.length,reads);
+ assert.equal(state.draft,'unsent');
+ assert.equal(state.live,true);
+ assert.equal(f.receipts.size,0);
+});
+
+test('A final forward page ends catch-up without dropping loaded history or its older cursor',async()=>{
+ let next=false;
+ const f=fixture({intercept:route=>{
+  if(!route.includes('/messages?'))return;
+  const page=(id,more)=>({messages:[{id,t:'Row '+id}],oldest_id:id,newest_id:id,has_more:more});
+  if(route.endsWith('&before=31'))return page(20,false);
+  if(route.endsWith('&after=31'))return page(42,false);
+  return page(next?42:31,true);
+ }});
+ await f.ready();
+ next=true;
+ await f.core.refresh();
+ assert.equal(f.core.state().hasOlder,true);
+ await f.core.loadOlder();
+ assert.deepEqual(f.core.state().messages.map(m=>m.id),['20','31','42']);
+ assert.equal(f.core.state().hasOlder,false);
+});
+
 test('Paged history fills a large reconnect gap forward without skipping replies',async()=>{
  const rows=(first,last)=>Array.from({length:last-first+1},(_,i)=>({id:first+i,t:'Message '+(first+i)}));let reconnect=false;
  const f=fixture({intercept:r=>{

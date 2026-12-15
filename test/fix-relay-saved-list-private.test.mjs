@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
+import { pixelReading, shortOllamaName } from '../public/control-models.mjs';
+import { createAdmissionPeers } from '../public/session-entry.mjs';
 
 const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -11,17 +13,25 @@ function harness() {
   let focused, hold, tasks = [];
   const requests = [], events = {};
   class Element {
-    constructor(id) { this.id = id; this.children = []; this.attrs = {}; this.events = {}; this.textContent = ''; this.value = ''; }
+    constructor(id) {
+      this.id = id; this.children = []; this.attrs = {}; this.events = {}; this.textContent = ''; this.value = '';
+      this.classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } };
+      this.style = {}; this.dataset = {};
+    }
     setAttribute(k, v) { this.attrs[k] = v; } getAttribute(k) { return this.attrs[k]; }
-    addEventListener(k, f) { this.events[k] = f; } append(...v) { this.children.push(...v); }
+    addEventListener(k, f) {
+      const prior = this.events[k];
+      this.events[k] = prior ? (...args) => { prior(...args); return f(...args); } : f;
+    }
+    append(...v) { this.children.push(...v); }
     replaceChildren(...v) { this.children = v; } reset() {} focus() { focused = this.id; }
   }
   const ids = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(m => [m[1], new Element(m[1])]));
   const tabs = [...html.matchAll(/<button role="tab" id="([^"]+)" aria-controls="([^"]+)"/g)].map(m => { const e = ids.get(m[1]); e.attrs['aria-controls'] = m[2]; return e; });
   const storage = new Map();
-  const document = { visibilityState: 'visible', getElementById: id => ids.get(id), createElement: () => new Element(), querySelectorAll: s => s === '[role=tab]' ? tabs : s.startsWith('form ') ? [...ids.values()] : [], addEventListener: (k, f) => { events[k] = f; } };
+  const document = { body: new Element('body'), querySelector: () => null, visibilityState: 'visible', getElementById: id => ids.get(id), createElement: () => new Element(), querySelectorAll: s => s === '[role=tab]' ? tabs : s.startsWith('form ') ? [...ids.values()] : [], addEventListener: (k, f) => { events[k] = f; } };
   let instance = 0;
-  const context = vm.createContext({ document, navigator: { onLine: true }, window: { location: { origin: 'http://127.0.0.1:12345' }, addEventListener: (k, f) => { events[k] = f; } },
+  const context = vm.createContext({ document, Event, navigator: { onLine: true }, window: { location: { origin: 'http://127.0.0.1:12345' }, dispatchEvent: e => { events[e.type]?.(e); return true; }, addEventListener: (k, f) => { events[k] = f; } },
     sessionStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) }, crypto: { randomUUID: () => `frame-${++instance}` }, AbortController, setTimeout, clearTimeout, setInterval: () => {}, Date,
     fetch: async (route, options) => {
       requests.push({ route, options });
@@ -36,7 +46,14 @@ function harness() {
       if (pending) { hold = undefined; pending.started = true; if (pending.stage === 'fetch') await pending.promise; }
       return { status, ok: true, text: async () => { if (pending?.stage === 'text') await pending.promise; return JSON.stringify(body); } };
     } });
-  vm.runInContext(source.replace(/export /g, ''), context);
+  // Exercise the native frame bridge without starting the ordinary chat or Mind panel.
+  Object.assign(context, {
+    pixelReading, shortOllamaName, createAdmissionPeers,
+    renderAgentWorkspace() {},
+    createRelayChat: () => ({ setAvailable() {}, clear() {} }),
+    createMindWorkspace: () => ({ setAvailable() {}, setTasks() {}, clear() {} }),
+  });
+  vm.runInContext(source.replace(/^import .*;\r?$/gm, '').replace(/^export /gm, ''), context);
   const open = async () => {
     ids.get('relay-open').events.click(); await flush();
     ids.get('relay-terminal').contentWindow = {};

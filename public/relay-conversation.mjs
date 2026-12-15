@@ -97,10 +97,15 @@ export function createRelayConversation({request,storage,onChange=()=>{},uuid=()
       const page=result.messages.map(normalizeMessage);
       if(cursor(result.oldest_id)&&page.length){
         const first=cursor(result.oldest_id);
-        const retained=catchingUp?messages:messages.filter(m=>cursor(m.id)<first);
+        // On an after= request, has_more describes newer replies only.
+        // Only a complete latest snapshot can retire the cached prefix.
+        const complete=!catchingUp&&result.has_more===false;
+        let retained=messages;
+        if(complete)retained=[];
+        else if(!catchingUp)retained=messages.filter(m=>cursor(m.id)<first);
         const merged=new Map([...retained,...page].map(m=>[m.id,m]));
         messages=[...merged.values()];
-        if(!oldest){oldest=first;hasOlder=result.has_more===true;}
+        if(complete||!oldest){oldest=first;hasOlder=result.has_more===true;}
         newest=cursor(result.newest_id)||newest;
       }else if(!catchingUp){messages=page;hasOlder=false;oldest=null;newest=null;}
       live=peer.sessionId===destination.sessionId;observedAt=new Date().toISOString();
