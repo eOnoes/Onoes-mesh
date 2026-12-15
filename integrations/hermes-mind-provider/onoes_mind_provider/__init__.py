@@ -24,7 +24,12 @@ def _excerpt(text, query, width=280):
     def fold(word):
         return "".join(c for c in unicodedata.normalize("NFD", word.casefold())
                        if not unicodedata.combining(c))
-    words = {fold(w) for w in re.findall(r"[^\W_]+", query)}
+    # Preserve numbered parts like tray-05 as one preview term. Keep the
+    # original word boundaries for ordinary queries such as "tray" alone.
+    term_pattern = r"[^\W_]+"
+    if re.search(r"[^\W_][-_/]\d+(?![^\W_])", query):
+        term_pattern += r"(?:[-_/]\d+(?![^\W_]))*"
+    words = {fold(w) for w in re.findall(term_pattern, query)}
     # Score only terms that fit together in the displayed window. The last
     # occurrence of each term gives the tightest span ending at this hit.
     # A single numbered term distinguishes the requested part from siblings
@@ -34,7 +39,7 @@ def _excerpt(text, query, width=280):
     best_score, preview = (False, 0, 0), ""
     for part in sections:
         hits = OrderedDict()
-        for match in re.finditer(r"[^\W_]+", part):
+        for match in re.finditer(term_pattern, part):
             term = fold(match.group())
             if term not in words:
                 continue
