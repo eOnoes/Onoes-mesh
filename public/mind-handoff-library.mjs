@@ -1,10 +1,21 @@
 import { handoffSummary } from './mind-handoff-summary.mjs';
 
-function matchesSource(summary) {
+export function matchesSource(summary) {
   const parts = summary.handoffId.split('/');
   if (parts.length !== 3 || parts[0] !== summary.author || parts[1] !== summary.projectId || !parts[2]) return false;
   const expected = 'handoff:' + summary.handoffId + '@' + summary.documentRevision;
   return summary.provenance.some(p => p.type === 'agent_handoff' && p.ref === expected);
+}
+
+export function conflictingHandoffIds(summaries) {
+  const seen = new Set();
+  const conflicts = new Set();
+  for (const summary of summaries) {
+    if (!summary.sourceMatched) continue;
+    if (seen.has(summary.handoffId)) conflicts.add(summary.handoffId);
+    seen.add(summary.handoffId);
+  }
+  return conflicts;
 }
 
 // Copy only verified identifiers or their search terms. Claims, instructions and source text stay in Mind.
@@ -116,13 +127,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
     replaceChildren(list);
     // Check the whole loaded snapshot before filtering. A later page may
     // conflict with a detail already open, even if the filter hides that page.
-    const seen = new Set();
-    const conflicts = new Set();
-    for (const summary of loadedSummaries) {
-      if (!summary.sourceMatched) continue;
-      if (seen.has(summary.handoffId)) conflicts.add(summary.handoffId);
-      seen.add(summary.handoffId);
-    }
+    const conflicts = conflictingHandoffIds(loadedSummaries);
     if (conflicts.has(detail.firstChild?.textContent)) {
       replaceChildren(detail);
       detail.hidden = true;

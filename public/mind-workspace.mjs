@@ -1,4 +1,5 @@
-import {createHandoffLibrary} from './mind-handoff-library.mjs';
+import * as handoffLibrary from './mind-handoff-library.mjs';
+const {createHandoffLibrary, matchesSource, conflictingHandoffIds} = handoffLibrary;
 // Deliberate retrieval from the existing admitted Workroom store. No second memory store.
 export function taskContext(task) {
   if (!task || typeof task.id !== 'string' || typeof task.title !== 'string' ||
@@ -126,7 +127,7 @@ function agentHandoff(record) {
  for (const [key, max] of [['objective',4096], ['recipient',96]]) {
   if (handoff[key] !== undefined && (typeof handoff[key] !== 'string' || handoff[key].length > max)) return null;
  }
- for (const key of ['completed', 'remaining']) {
+ for (const key of ['completed', 'remaining', 'decisions', 'lessons']) {
   if (handoff[key] === undefined) continue;
   if (!Array.isArray(handoff[key]) || handoff[key].length > 32) return null;
   for (const item of handoff[key]) if (typeof item !== 'string' || item.length > 4096) return null;
@@ -134,11 +135,23 @@ function agentHandoff(record) {
  return handoff;
 }
 
-function renderRecallRecord(record, node, sourceLinks) {
+function recallEntry(record) {
+ const handoff = agentHandoff(record);
+ if (!handoff) return {record};
+ const {handoff_id:handoffId, project_id:projectId, author, revision:documentRevision} = handoff;
+ const provenance = record.provenance || [];
+ // Older single-name handoffs have only an unversioned agent reference.
+ const legacy = !handoffId.includes('/') && provenance.some(p => p.type === 'agent' && p.ref === 'handoff:' + handoffId);
+ // If the browser still has an earlier library, keep the view usable but withhold instructions.
+ const sourceMatched = Boolean(conflictingHandoffIds && (legacy ||
+  matchesSource?.({handoffId, projectId, author, documentRevision, provenance})));
+ return {record, handoff, handoffId, legacy, sourceMatched};
+}
+
+function renderRecallRecord({record, handoff, handoffId, legacy, sourceMatched}, conflicts, node, sourceLinks) {
  const card = node('article');
  card.className = 'box section-gap';
  const fact = workroomFact(record);
- const handoff = fact ? null : agentHandoff(record);
  if (fact) {
   const title = node('h3', fact.title);
   title.style.overflowWrap = 'anywhere';
@@ -157,7 +170,14 @@ function renderRecallRecord(record, node, sourceLinks) {
    sourceLinks.set(link, fact.cardId);
    card.append(link);
   }
+ } else if (handoff && (!sourceMatched || conflicts.has(handoffId))) {
+  const heading = node('h3', handoffId);
+  heading.style.overflowWrap = 'anywhere';
+  card.append(heading, node('p', sourceMatched
+   ? 'Conflicting handoffs. Read again before using a next step.'
+   : 'Source unconfirmed. Next step withheld until the source matches this handoff and revision.'));
  } else if (handoff) {
+  if (legacy) card.append(node('p', 'Earlier format. The source does not confirm a revision.'));
   const heading = node('h3', 'Project handoff');
   heading.style.overflowWrap = 'anywhere';
   card.append(heading);
@@ -172,6 +192,14 @@ function renderRecallRecord(record, node, sourceLinks) {
   const action = node('p', handoff.next_action);
   action.style.whiteSpace = 'pre-wrap';
   card.append(node('strong', 'Next action'), action);
+  for (const [key, sectionLabel] of [['decisions','Decisions (reported)'], ['lessons','Lessons learned (reported)']]) {
+   if (!Array.isArray(handoff[key])) continue;
+   const box = node('details');
+   box.append(node('summary', sectionLabel));
+   if (!handoff[key].length) box.append(node('p','None recorded.'));
+   for (const item of handoff[key]) { const body = node('p', item); body.style.whiteSpace = 'pre-wrap'; box.append(body); }
+   card.append(box);
+  }
   for (const [key, listLabel] of [['completed','Completed (reported)'], ['remaining','Remaining work']]) {
    if (!Array.isArray(handoff[key])) continue;
    card.append(node('strong', listLabel));
@@ -195,7 +223,7 @@ export function createMindRecallView({root,request,doc=globalThis.document}){
  const section=node('section');section.className='box section-gap';
  const check=node('button','Check memory connection');check.type='button';
  const label=node('label','Search Onoes-Mind');label.htmlFor='mind-query';
- const query=node('input');query.id='mind-query';query.maxLength=512;
+ const query=node('input');query.id='mind-query';query.maxLength=512;query.setAttribute('type','search');query.setAttribute('enterkeyhint','search');
  const read=node('button','Read matching memories');read.type='button';
  const clear=node('button','Clear memory view');clear.type='button';
  const state=node('p','Memory connection not checked. Saved Workroom context above is a separate source.');state.setAttribute('role','status');
@@ -220,7 +248,7 @@ export function createMindRecallView({root,request,doc=globalThis.document}){
   catch{if(turn===epoch){configured=false;state.textContent='Memory connection unavailable. No records were read.';}}
   finally{if(turn===epoch){busy=false;controls();}}
  });
- read.addEventListener('click',async()=>{
+ async function readMatching(){
   if(!available||!configured||busy||!query.value.trim())return;
   reset('Reading matching memories…');busy=true;controls();const turn=epoch;
   try{
@@ -228,12 +256,18 @@ export function createMindRecallView({root,request,doc=globalThis.document}){
    if(snapshot?.schema!=='onoes-mind-recall/v1'||snapshot.source!=='canonical_ledger'||!Array.isArray(snapshot.records))throw Error('Invalid memory response');
    const sourceNote=readerSource==='disposable_fixture'?'Synthetic fixture only; source claims are not independent verification.':'Read-only shared project facts; source claims are not independent verification.';
    results.append(node('p',`Source: Onoes-Mind canonical ledger · read ${snapshot.observedAt} · request ${snapshot.requestId}. ${sourceNote}`));
-   for (const record of snapshot.records) results.append(renderRecallRecord(record, node, sourceLinks));
+   const entries = snapshot.records.map(recallEntry);
+   const conflicts = conflictingHandoffIds?.(entries) ?? new Set();
+   for (const entry of entries) results.append(renderRecallRecord(entry, conflicts, node, sourceLinks));
    syncSourceLinks();
    if(!snapshot.records.length)results.append(node('p','No matching records in the reader’s permitted scopes.'));
    state.textContent='Memory snapshot retrieved. Read again for corrections or deletion updates.';
   }catch{if(turn===epoch)reset('Memory read unavailable or invalid. Previous results cleared.');}
   finally{if(turn===epoch){busy=false;controls();}}
+ }
+ read.addEventListener('click',readMatching);
+ query.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&!event.isComposing&&!event.repeat){event.preventDefault();return readMatching();}
  });
  controls();return {
   setTasks(tasks){taskIds = new Set((tasks || []).map(task => task.id));syncSourceLinks();},

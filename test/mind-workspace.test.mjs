@@ -180,6 +180,55 @@ async function readOnce(f,queryText='handoff') {
  return f.results.children[1];
 }
 
+function noticeRecord(revision, provenance, fields={}) {
+ const doc = {schema:'onoes-handoff/v1', handoff_id:'nims/mesh/guide', project_id:'mesh',
+  author:'nims', revision, next_action:'Step '+revision, decisions:['Decision '+revision], lessons:['Lesson '+revision], ...fields};
+ return {kind:'project_fact', source_class:'agent_handoff', project_id:'mesh', record_id:'doc-'+revision,
+  revision_id:revision+100, scope_id:'project/mesh/shared', claim:JSON.stringify(doc),
+  provenance:provenance.map(ref=>({type:'agent_handoff',ref,content_hash:'a'.repeat(64)}))};
+}
+
+test('keyword search withholds mismatched handoffs but keeps the original source available',async()=>{
+ const ref='handoff:nims/mesh/guide@8';
+ const current=noticeRecord(8,[ref]);
+ const bad=[noticeRecord(7,[ref]),noticeRecord(8,[]),noticeRecord(8,[ref],{author:'echo'}),
+  noticeRecord(8,[ref],{handoff_id:'nims/other/guide'}),noticeRecord(8,[ref+'0'])];
+ for (const record of bad) {
+  const card=await readOnce(recallFixture([record]));
+  const source=card.children.at(-1);
+  assert.equal(source.tag,'details');
+  assert.ok(text(source).includes(record.claim));
+  const visible=card.children.slice(0,-1).map(text).join(' ');
+  assert.match(visible,/source unconfirmed/i);
+  assert.doesNotMatch(visible,/Step |Decision |Lesson |Next action/);
+ }
+ const card=await readOnce(recallFixture([current]));
+ assert.ok(card.children.some(n=>n.textContent==='Step 8'));
+ assert.ok(card.children.some(n=>n.tag==='details' && text(n).includes('Decision 8')));
+ assert.ok(card.children.some(n=>n.tag==='details' && text(n).includes('Lesson 8')));
+});
+
+test('keyword search blocks competing handoffs and replaces them on a fresh Enter search',async()=>{
+ const records=[noticeRecord(7,['handoff:nims/mesh/guide@7']),noticeRecord(8,['handoff:nims/mesh/guide@8'])];
+ const f=recallFixture(records);
+ await readOnce(f);
+ for(const card of f.results.children.slice(1)) {
+  assert.match(text(card),/conflict/i);
+  assert.ok(!card.children.some(n=>n.textContent.startsWith('Step ')));
+ }
+ records.shift();
+ let prevented=0;
+ const key={key:'Enter',preventDefault(){prevented++;}};
+ await f.query.events.keydown({...key,isComposing:true});
+ await f.query.events.keydown({...key,repeat:true});
+ assert.equal(prevented,0);
+ await f.query.events.keydown(key);
+ assert.equal(prevented,1);
+ assert.equal(f.results.children.length,2);
+ assert.ok(f.results.children[1].children.some(n=>n.textContent==='Step 8'));
+ assert.doesNotMatch(text(f.results),/Step 7|conflict/i);
+});
+
 test('a valid agent handoff renders a readable card while keeping the full claim and provenance', async () => {
  const handoff = {schema:'onoes-handoff/v1', handoff_id:'handoff-77', project_id:'mesh-alpha', author:'nims',
   recipient:'rook', revision:4, objective:'Finish the hinge pass.\nThen photograph the tray.',
