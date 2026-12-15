@@ -182,8 +182,9 @@ class OnoesMindProvider(MemoryProvider):
               "another private home or fall back to native memory. "
               "Keyword search requires ALL supplied terms. Use a short distinctive keyword or exact ID, "
               "never submit the whole conversational request. Use only advertised options. Prefer handoff_brief=true "
-              "for an exact handoff ID or keyword_preview=true for keywords. For one full hit, repeat the same query "
-              "with expand_record_id set to its record_id and omit keyword_preview. Truncated results can omit matches. "
+              "for an exact handoff ID or keyword_preview=true for keywords. For a full handoff, query that ID alone. "
+              "Only for a keyword hit, repeat the same query and limit with expand_record_id set to its record_id "
+              "and omit keyword_preview. Truncated results can omit matches or text. "
               "Only a complete empty result means the query matched no records. It does not mean the shared scope is "
               "empty, access is denied, memory is unavailable, or a broader or private search is allowed.")
              if shared else "Shared project access requires its own authorized reader."))

@@ -64,7 +64,9 @@ class SharedReaderQueryGuidance(unittest.TestCase):
         self.assertIn("omit keyword_preview", text)
         self.assertIn("handoff_brief=true for an exact handoff ID", text)
         self.assertIn("keyword_preview=true for keywords", text)
-        self.assertIn("same query with expand_record_id", text)
+        self.assertIn("full handoff, query that ID alone", text)
+        self.assertIn("Only for a keyword hit", text)
+        self.assertIn("same query and limit with expand_record_id", text)
         self.assertIn("Truncated results can omit matches", text)
         self.assertIn("Only a complete empty result", text)
         for option in ("handoff_brief", "keyword_preview", "expand_record_id"):
