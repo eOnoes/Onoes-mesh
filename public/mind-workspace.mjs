@@ -32,9 +32,16 @@ export function createMindWorkspace({root, request, openTask, doc = globalThis.d
   const saved = node('details');
   saved.append(node('summary','Saved task context (optional)'), label, select, read, forget, state, content);
   root.replaceChildren();
-  const recall=createMindRecallView({root,request,doc});
+  // A new shared read replaces the previous view, including an unfinished request.
+  // Keep typed queries, and never fetch on a status check or a local filter change.
+  let retireSnapshot;
+  function beginSnapshot(retire) {
+    retireSnapshot?.();
+    retireSnapshot = retire;
+  }
+  const recall=createMindRecallView({root,request,doc,beginSnapshot});
   root.append(saved);
-  const library = createHandoffLibrary({root, request, doc});
+  const library = createHandoffLibrary({root, request, doc, beginSnapshot});
   function controls() {
     select.disabled = !available || !tasks?.length || reading;
     read.disabled = !available || !select.value || reading;
@@ -218,7 +225,7 @@ function renderRecallRecord({record, handoff, handoffId, legacy, sourceMatched},
  return card;
 }
 
-export function createMindRecallView({root,request,doc=globalThis.document}){
+export function createMindRecallView({root,request,doc=globalThis.document,beginSnapshot}){
  const node=(tag,text='')=>{const n=doc.createElement(tag);n.textContent=text;if(tag==='p')n.style.overflowWrap='anywhere';return n;};
  const section=node('section');section.className='box section-gap';
  const check=node('button','Check memory connection');check.type='button';
@@ -251,6 +258,9 @@ export function createMindRecallView({root,request,doc=globalThis.document}){
  async function readMatching(){
   if(!available||!configured||busy||!query.value.trim())return;
   reset('Reading matching memories…');busy=true;controls();const turn=epoch;
+  beginSnapshot?.(()=>{
+   if(turn===epoch && available) reset('Search results cleared. Read again to refresh this search.');
+  });
   try{
    const snapshot=await request('/api/mind/recall',{method:'POST',body:JSON.stringify({query:query.value.trim(),limit:8})});if(turn!==epoch||!available)return;
    if(snapshot?.schema!=='onoes-mind-recall/v1'||snapshot.source!=='canonical_ledger'||!Array.isArray(snapshot.records))throw Error('Invalid memory response');

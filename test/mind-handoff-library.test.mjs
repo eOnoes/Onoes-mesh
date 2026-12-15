@@ -294,3 +294,114 @@ test('a repeated connection notice preserves a pending, empty or failed handoff 
   assert.match(failed.status.textContent, /unavailable/);
   assert.equal(failed.calls.length, 1);
 });
+
+function dualReader(reply) {
+ const root = new Element(), calls = [];
+ const view = createMindWorkspace({root,doc:{createElement:tag=>new Element(tag)},request:async path=>{
+   if(path==='/api/mind/status') return {configured:true,source:'disposable_fixture'};
+   calls.push(path);
+   return reply(path);
+ }});
+ view.setAvailable(true);
+ const button = text => all(root).find(n=>n.tag==='button' && n.textContent===text);
+ const query = all(root).find(n=>n.id==='mind-query');
+ const load = () => button('Load shared handoffs').emit('click');
+ const search = () => button('Read matching memories').emit('click');
+ async function connect(){
+   await button('Check memory connection').emit('click');
+   query.value='guide';
+   query.emit('input');
+ }
+ return {root,calls,query,view,load,search,connect,open:()=>openFirst({list:all(root).find(n=>n.tag==='ul')})};
+}
+function snapshot(path,revision,action) {
+ const result = page([versioned('a','guide',revision,action)]);
+ if (path==='/api/mind/recall') result.schema='onoes-mind-recall/v1';
+ else assert.equal(path,'/api/mind/handoffs');
+ return result;
+}
+for (const first of ['load','search']) {
+ const second=first==='load'?'search':'load';
+ test('a new '+second+' read retires the previous handoff even after reconnecting controls',async()=>{
+   let turn=0;
+   const ui=dualReader(path=>++turn===1?snapshot(path,1,'Use coupon A'):snapshot(path,2,'Hold for approval'));
+   await ui.connect();
+   await ui[first]();
+   if(first==='load') ui.open();
+   assert.match(ui.root.textContent,/Use coupon A/);
+   await ui[second]();
+   if(second==='load') ui.open();
+   ui.view.setAvailable(true);
+   assert.match(ui.root.textContent,/Hold for approval/);
+   assert.doesNotMatch(ui.root.textContent,/Use coupon A/);
+   assert.equal(ui.query.value,'guide');
+   assert.equal(ui.calls.length,2);
+ });
+ test('late '+first+' cannot restore an older handoff after '+second,async()=>{
+   let finish;
+   const ui=dualReader(path=>finish?snapshot(path,2,'Hold for approval'):new Promise(resolve=>{
+     finish=()=>resolve(snapshot(path,1,'Use coupon A'));
+   }));
+   await ui.connect();
+   const pending=ui[first]();
+   await ui[second]();
+   finish();
+   await pending;
+   ui.open();
+   assert.match(ui.root.textContent,/Hold for approval/);
+   assert.doesNotMatch(ui.root.textContent,/Use coupon A|revision 1\b/);
+   assert.equal(ui.calls.length,2);
+   ui.view.clear();
+   assert.equal(ui.query.value,'');
+   assert.doesNotMatch(ui.root.textContent,/Hold for approval/);
+ });
+}
+
+test('switching during pagination clears old rows, keeps both inputs and ignores the late page',async()=>{
+ let finish, pages=0;
+ const ui=dualReader(path=>{
+   if(path==='/api/mind/recall') return snapshot(path,2,'New decision');
+   if(++pages===1) {
+     return page([versioned('a','guide',1,'Old decision')],'a');
+   }
+   return new Promise(resolve=>{finish=()=>resolve(page([versioned('b','guide',1,'Late decision')]))});
+ });
+ await ui.connect();
+ await ui.load();
+ const filter=all(ui.root).find(n=>n.placeholder==='Author, project or next action');
+ filter.value='guide';
+ filter.emit('input');
+ ui.open();
+ const more=all(ui.root).find(n=>n.textContent==='Load more handoffs');
+ const pending=more.emit('click');
+ await ui.search();
+ finish();
+ await pending;
+ assert.match(ui.root.textContent,/New decision/);
+ assert.doesNotMatch(ui.root.textContent,/Old decision|Late decision|revision 1\b/);
+ assert.equal(more.hidden,true);
+ assert.equal(filter.value,'guide');
+ assert.equal(ui.query.value,'guide');
+ assert.equal(ui.calls.length,3);
+ ui.view.setAvailable(false);
+ assert.equal(filter.value,'');
+ assert.equal(ui.query.value,'');
+ assert.doesNotMatch(ui.root.textContent,/New decision/);
+});
+for (const outcome of ['empty','offline']) {
+ test('an '+outcome+' replacement never falls back to a stale instruction',async()=>{
+   const ui=dualReader(path=>{
+     if(path==='/api/mind/handoffs')return snapshot(path,1,'Expired instruction');
+     if(outcome==='offline')throw Error('offline');
+     return {...snapshot(path,2,'unused'),records:[]};
+   });
+   await ui.connect();
+   await ui.load();
+   ui.open();
+   assert.match(ui.root.textContent,/Expired instruction/);
+   await ui.search();
+   assert.doesNotMatch(ui.root.textContent,/Expired instruction|revision 1\b/);
+   assert.match(ui.root.textContent,outcome==='empty'?/No matching records/:/unavailable or invalid/);
+   assert.equal(ui.calls.length,2);
+ });
+}

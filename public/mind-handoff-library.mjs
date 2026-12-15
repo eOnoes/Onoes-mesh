@@ -25,7 +25,7 @@ function searchWords(summary) {
     ? parts.join(' ') : null;
 }
 
-export function createHandoffLibrary({ root, request, doc = globalThis.document,
+export function createHandoffLibrary({ root, request, doc = globalThis.document, beginSnapshot,
   copyText = text => globalThis.navigator.clipboard.writeText(text) }) {
   if (!root) {
     return { setAvailable() {}, clear() {} };
@@ -104,7 +104,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
     moreBtn.hidden = !available || busy || !cursor || rawCount >= MAX_ROWS;
   }
 
-  function clearState() {
+  function clearState(keepFilter = false) {
     epoch++;
     cursor = null;
     loadedSummaries = [];
@@ -115,7 +115,7 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
     replaceChildren(detail);
     detail.hidden = true;
     renderList('');
-    searchInput.value = '';
+    if (!keepFilter) searchInput.value = '';
   }
 
   function replaceChildren(el) {
@@ -286,11 +286,15 @@ export function createHandoffLibrary({ root, request, doc = globalThis.document,
     if (rawCount >= MAX_ROWS && afterCursor !== null) return;
     busy = true;
 
-    if (!afterCursor) {
-      clearState();
-    }
+    if (!afterCursor) clearState(true);
 
     const myEpoch = ++epoch;
+    beginSnapshot?.(() => {
+      if (myEpoch !== epoch || !available) return;
+      clearState(true);
+      setStatus('Library results cleared. Load shared handoffs to refresh the list.');
+      syncControls();
+    });
     busy = true;
     setStatus('Loading\u2026');
     syncControls();
