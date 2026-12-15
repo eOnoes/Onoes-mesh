@@ -209,7 +209,7 @@ class OnoesMindProvider(MemoryProvider):
             "Read or update your private Onoes-Mind home. Always send action. Omit unused fields. "
             "recall: optional query, kind (memory/profile/all), match_mode (any requires query), limit, max_bytes. "
             "Search a few keywords for up to three short matches. With no query, preview profile entries. "
-            "Query previews default to 4096 bytes. An excerpt can omit a later correction. "
+            "Previews default to 4096 bytes. Search by keyword for older notes. An excerpt can omit a later correction. "
             "Before relying on a clipped decision, repeat the same search with expand_record_id "
             "from that result and omit max_bytes for the full note. "
             "Never replace a whole record based on an excerpt. "
@@ -286,10 +286,11 @@ class OnoesMindProvider(MemoryProvider):
             if not self._sdk["agent_home"]._identifier(selected) or self._sdk["ledger"]._secret_category({"record_id":selected}):
                 raise ValueError("invalid selection")
         action,payload = self._validated(request)
+        # A selection must still be in the current top three. Brief keyword
+        # searches already default to three, ordinary profile reads default to eight.
+        if "query" not in payload or selected is not None or "limit" in payload:
+            payload["limit"] = min(payload.get("limit", 3), 3)
         if "query" in payload:
-            # An expansion must stay within the same top three as the preview.
-            if selected is not None or "limit" in payload:
-                payload["limit"] = min(payload.get("limit", 3), 3)
             if selected is not None:
                 payload["expand_record_id"] = selected
             else:
@@ -301,7 +302,10 @@ class OnoesMindProvider(MemoryProvider):
             response = invoke({"action":action, **payload})
         if not response.get("ok"):
             return wire(response)
-        return _recall_wire(response["result"], payload.get("query"), selected, payload.get("max_bytes"))
+        # Profile reads return full rows from Mind. Apply the preview ceiling
+        # after shortening and escaping, so a long note can still be found.
+        budget = payload.get("max_bytes", 4096 if selected is None else None)
+        return _recall_wire(response["result"], payload.get("query"), selected, budget)
 
     def handle_tool_call(self, tool_name, args, **kwargs):
         try:

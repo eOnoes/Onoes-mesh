@@ -666,7 +666,7 @@ def test_hermes_budget_does_not_expose_internal_sdk_selectors(fixture,monkeypatc
             assert not call(manager,"recall",query="hinge",max_bytes=1024)["ok"]
             assert calls == [("recall",dict(query="hinge",max_bytes=1024,brief=True))]
             assert not call(manager,"recall",max_bytes=1024)["ok"]
-            assert calls[-1] == ("recall",{"max_bytes":1024})
+            assert calls[-1] == ("recall",{"max_bytes":1024,"limit":3})
         finally:
             manager.shutdown_all()
 
@@ -780,6 +780,68 @@ def test_unavailable_transport_never_serves_old_memory(tmp_path_factory):
             assert result == "" and manager.describe_recall() == ""
             assert provider.recall_status() is None
             assert not call(manager,"recall",query="deepprivate")["ok"]
+        finally:
+            manager.shutdown_all()
+
+
+def test_no_query_expansion_follows_current_visible_profile_only(fixture):
+    _, _, profiles = fixture
+    with scope(profiles["nims"]["home"]):
+        _, manager = loaded(profiles["nims"])
+        try:
+            def add(i):
+                return call(manager, "remember", kind="profile", event_id=f"cedar-{i}",
+                            text=f"Cedar latch version {i}")["receipt"]["record_id"]
+
+            key = add(0)
+            record = call(manager, "recall")["result"]["records"][0]
+            assert record["record_id"] == key
+            selection = dict(expand_record_id=key)
+            assert call(manager, "correct", event_id="cedar-new", record_id=key,
+                        expected_revision_id=record["revision_id"], text="Cedar latch updated")["ok"]
+            current, = call(manager, "recall", **selection)["result"]["records"]
+            assert current["record_id"] == key and current["claim"] == "Cedar latch updated"
+            assert current["revision_id"] != record["revision_id"]
+            assert current["provenance"] != record["provenance"]
+            newer = [add(i) for i in (1, 2, 3)]
+            for options in ({}, {"kind":"profile", "limit":20}, {"kind":"all"}):
+                shown = call(manager, "recall", **options)["result"]["records"]
+                assert [r["record_id"] for r in shown] == newer[::-1]
+                assert call(manager, "recall", **options, **selection) == {
+                    "ok":False, "code":"record_not_in_current_results"}
+            row, = call(manager, "recall", query="Cedar updated", **selection)["result"]["records"]
+            assert row == current
+            assert call(manager, "forget", record_id=key, event_id="cedar-forget",
+                        expected_revision_id=row["revision_id"])["ok"]
+            assert not call(manager, "recall", query="Cedar updated", **selection)["ok"]
+        finally:
+            manager.shutdown_all()
+
+
+def test_no_query_profile_preview_caps_escaped_output_in_one_read(fixture, monkeypatch):
+    _, _, profiles = fixture
+    with scope(profiles["nims"]["home"]):
+        provider, manager = loaded(profiles["nims"])
+        try:
+            for i in range(4):
+                assert call(manager, "remember", kind="profile", event_id=f"profile-{i}",
+                            text=f"Profile {i} " + "<>" * 190)["ok"]
+            calls = []
+            real = provider._client.call
+
+            def traced(action, payload):
+                calls.append(dict(payload))
+                return real(action, payload)
+
+            monkeypatch.setattr(provider._client, "call", traced)
+            for options in ({}, {"limit":20}, {"limit":1}):
+                calls.clear()
+                raw = manager.handle_tool_call("onoes_memory", dict(action="recall", **options))
+                assert len(raw.encode("utf-8")) <= 4096
+                result = json.loads(raw)["result"]
+                assert result["truncated"] and len(result["records"]) == min(options.get("limit", 3), 3)
+                assert all(r["excerpt"] and r["provenance"] for r in result["records"])
+                assert calls == [{"limit":min(options.get("limit", 3), 3)}]
         finally:
             manager.shutdown_all()
 
