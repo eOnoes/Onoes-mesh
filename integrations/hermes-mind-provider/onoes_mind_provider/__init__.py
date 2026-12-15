@@ -180,10 +180,12 @@ class OnoesMindProvider(MemoryProvider):
               "list alone does not establish absence, unavailability or an authorization failure. Discovery grants "
               "no new permission; never search for or call an unconfigured reader, impersonate an operator, query "
               "another private home or fall back to native memory. "
-              "Keyword search requires ALL supplied terms: query a short distinctive keyword or title, or an exact "
-              "known handoff identifier; never submit the whole conversational request. An empty result means this "
-              "query matched no records. It does not mean the shared scope is empty, access is denied, memory is "
-              "unavailable, or a broader or private search is allowed.")
+              "Keyword search requires ALL supplied terms. Use a short distinctive keyword or exact ID, "
+              "never submit the whole conversational request. Use only advertised options. Prefer handoff_brief=true "
+              "for an exact handoff ID or keyword_preview=true for keywords. For one full hit, repeat the same query "
+              "with expand_record_id set to its record_id and omit keyword_preview. Truncated results can omit matches. "
+              "Only a complete empty result means the query matched no records. It does not mean the shared scope is "
+              "empty, access is denied, memory is unavailable, or a broader or private search is allowed.")
              if shared else "Shared project access requires its own authorized reader."))
 
     def prefetch(self, query, *, session_id=""):

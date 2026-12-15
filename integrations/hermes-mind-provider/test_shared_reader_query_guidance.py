@@ -58,6 +58,18 @@ class SharedReaderQueryGuidance(unittest.TestCase):
         self.assertIn("exact", text)
         self.assertIn("never submit the whole conversational request", text)
 
+    def test_shared_previews_follow_the_advertised_schema_and_keep_selection_explicit(self):
+        text = _invoke(True, "shared_docs_reader")
+        self.assertIn("Use only advertised options", text)
+        self.assertIn("omit keyword_preview", text)
+        self.assertIn("handoff_brief=true for an exact handoff ID", text)
+        self.assertIn("keyword_preview=true for keywords", text)
+        self.assertIn("same query with expand_record_id", text)
+        self.assertIn("Truncated results can omit matches", text)
+        self.assertIn("Only a complete empty result", text)
+        for option in ("handoff_brief", "keyword_preview", "expand_record_id"):
+            self.assertNotIn(option, _invoke(True, None))
+
     def test_configured_reader_gets_empty_result_meaning_guidance(self):
         text = _invoke(True, "read_project_context")
         self.assertIn("matched no records", text)
