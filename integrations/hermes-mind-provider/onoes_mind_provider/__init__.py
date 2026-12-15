@@ -14,8 +14,8 @@ def wire(value):
     return canonical(value).decode("utf-8").replace("<","\\u003c").replace(">","\\u003e")
 
 
-def _excerpt(text, query, width=280):
-    """Show one matching line or sentence, without adjacent paragraphs."""
+def _excerpt(text, query, width=280, *, keep_limit=False):
+    """Show one match and at most one short, adjacent restriction."""
     sections = [part.strip() for part in re.split(r"[\r\n]+|(?<=[.!?])\s+", text) if part.strip()]
     if not sections:
         return ""
@@ -57,6 +57,12 @@ def _excerpt(text, query, width=280):
                 padding = min(width // 3, max(0, width - span))
                 start = max(0, first - padding)
                 preview = part[start:start + width]
+    # Keep a short two-part decision intact only when the source fits.
+    # Never join paragraphs, retrieve neighbors or invent missing text.
+    if (keep_limit and len(text) <= width and len(sections) == 2
+            and preview == sections[0] and not re.search(r"\n\s*\n", text)
+            and re.match(r"(?:do not|don't|only if|only after|wait for)\b", sections[1], re.I)):
+        return text
     return preview
 
 
@@ -72,7 +78,8 @@ def _recall_view(snapshot, query, selected):
         for row in rows[:3]:
             if "excerpt" in row:
                 # A bounded search never promotes a passage into a full note.
-                records.append({**row, "claim":_excerpt(row["excerpt"], query), "excerpt":True})
+                passage = _excerpt(row["excerpt"], query, keep_limit=not snapshot["truncated"])
+                records.append({**row, "claim":passage, "excerpt":True})
             else:
                 excerpt = _excerpt(row["claim"], query)
                 records.append(row if excerpt == row["claim"] else

@@ -898,3 +898,45 @@ def test_private_preview_keeps_the_numbered_part_over_common_project_words(fixtu
                     assert row["provenance"] and row["revision_id"]
         finally:
             manager.shutdown_all()
+
+
+def test_private_preview_keeps_an_adjacent_limit_without_more_reads(fixture, monkeypatch):
+    _, _, profiles = fixture
+    with scope(profiles["echo"]["home"]):
+        provider, manager = loaded(profiles["echo"])
+        try:
+            real = provider._client.call
+            reads = []
+            def traced(action, payload):
+                data = real(action, payload)
+                if action == "recall":
+                    reads.append(data)
+                return data
+            monkeypatch.setattr(provider._client, "call", traced)
+            for i, (suffix, keep) in enumerate((
+                (" Do not print.", True),
+                ("\nonly after approval.", True),
+                (" Unrelated footer.", False),
+                ("\n\nDo not import this other paragraph.", False),
+                (" Do not print. The next paragraph is unrelated.", False),
+                (" Do not print " + "later " * 60, False),
+            )):
+                query = f"coupon{i}"
+                first = f"{query} clearance 0.21 mm."
+                note = first + suffix
+                saved = call(manager, "remember", event_id=f"limit-{i}", text=note)
+                reads.clear()
+                args = dict(query=query, limit=1, max_bytes=1024)
+                result = call(manager, "recall", **args)["result"]
+                row, = result["records"]
+                assert len(reads) == 1 and result["truncated"] and row["excerpt"]
+                assert row["record_id"] == saved["receipt"]["record_id"]
+                assert row["claim"] == (note if keep else first)
+                assert len(row["claim"]) <= 280 and row["provenance"]
+                if keep:
+                    detail = call(manager, "recall", query=query, limit=1, expand_record_id=row["record_id"])
+                    full, = detail["result"]["records"]
+                    assert full["claim"] == note and "excerpt" not in full
+                    assert full["revision_id"] == row["revision_id"]
+        finally:
+            manager.shutdown_all()
