@@ -21,9 +21,13 @@ def require(ok):
 def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def record_bytes(value):
+    return json.dumps(value,sort_keys=True,allow_nan=False).encode()
+
+
 def record(evidence,name,value):
     with (Path(evidence)/(name+'.json')).open('xb') as stream:
-        stream.write(json.dumps(value,sort_keys=True,allow_nan=False).encode())
+        stream.write(record_bytes(value))
         stream.flush();os.fsync(stream.fileno())
 
 
@@ -49,6 +53,11 @@ def role_inputs(window,writer,reader,handoff,selected,memory):
             {'targetPath':project['approvalPath']}),
         'reader':(reader,{'targetPath':memory['readerServiceProfile'],'sha256':memory['readerServiceSha256']},
             {'targetPath':handoff['connected']['approvalPath']})}
+
+
+def retirement_result(owner_sha,states):
+    return {'verified':True,'ownerSha256':owner_sha,
+        'originalOwnerArchived':True,'memoryPeersRetired':states,'newSelectionStarted':False}
 
 
 def retire_selection(*,window,startup,roles,writer,reader,control,retained,
@@ -90,8 +99,7 @@ def retire_selection(*,window,startup,roles,writer,reader,control,retained,
     os.rename(receipt,archive)
     require(digest(archive)==expected_owner_sha256 and not receipt.exists())
     for role,args in inputs.items():control.stop(*args,label+'-'+role+'-stop')
-    result={'verified':True,'ownerSha256':expected_owner_sha256,
-        'originalOwnerArchived':True,'memoryPeersRetired':states,'newSelectionStarted':False}
+    result=retirement_result(expected_owner_sha256,states)
     record(evidence,label+'-retire-RESULT',result)
     return result
 
@@ -120,6 +128,21 @@ def restore_owner_beforeimage(*,window,startup,roles,startup_path,startup_sha,
     return result
 
 
+def check_retired_pair(evidence,owner,states):
+    """Both stopped services must belong to the archived gateway being restored."""
+    require(owner and owner['mode']=='connected' and not owner['live'] and owner['archived'])
+    retired={}
+    for role,state in states.items():
+        require(state and not state['processLive'] and state['state']=='stopped')
+        peer=owner['record']['peers'][role]
+        retired[role]={k:state[k] for k in ('pid','creationTicks')}
+        require(all(peer[k]==v for k,v in retired[role].items()))
+    receipt=evidence/'old-retire-RESULT.json'
+    expected=record_bytes(retirement_result(owner['receiptSha256'],retired))
+    require(receipt.is_file() and receipt.resolve(strict=True)==receipt
+        and receipt.stat().st_size==len(expected) and receipt.read_bytes()==expected)
+
+
 def start_selection(*,window,startup,roles,writer,reader,control,retained,
                     startup_path,startup_sha,evidence,label,expected_existing=None):
     """Explicit first activation, or exact old-peer restoration, before recovery."""
@@ -127,10 +150,13 @@ def start_selection(*,window,startup,roles,writer,reader,control,retained,
     handoff,selected,memory,_,evidence=selection(window,startup,roles,startup_path,startup_sha,evidence)
     inputs=role_inputs(window,writer,reader,handoff,selected,memory)
     states={role:control.state(*args) for role,args in inputs.items()}
+    if label=='restored':
+        check_retired_pair(evidence,startup.owner_record(window,handoff,selected,roles),states)
     for role,state in states.items():
         if state and state['processLive']:
             require(expected_existing is not None and state['ready']
                 and {k:state[k] for k in ('pid','creationTicks')}==expected_existing[role])
+        elif label=='new':require(state is None)
         else:require(state is None or state['state']=='stopped')
     record(evidence,label+'-start-ATTEMPT',{'startupSha256':startup_sha,'automaticRetry':False})
     for role,args in inputs.items():
