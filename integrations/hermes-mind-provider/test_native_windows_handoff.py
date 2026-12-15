@@ -99,7 +99,12 @@ def test_hermes_discovery_and_independent_memory_routes(fixture, tmp_path, monke
             tool, = registry.get_definitions({TOOL})
             fields = tool["function"]["parameters"]["properties"]
             supports_brief = hasattr(agent_context, "BRIEF_SCHEMA")
-            assert set(fields) == ({"query","limit","max_bytes"} | ({"handoff_brief"} if supports_brief else set()))
+            expected = {"query", "limit", "max_bytes"}
+            if supports_brief:
+                expected.add("handoff_brief")
+            if hasattr(agent_context, "PREVIEW_SCHEMA"):
+                expected.update({"keyword_preview", "expand_record_id"})
+            assert set(fields) == expected
 
             def dispatch(**args):
                 reply = json.loads(registry.dispatch(TOOL, args))
@@ -112,6 +117,14 @@ def test_hermes_discovery_and_independent_memory_routes(fixture, tmp_path, monke
             assert call(manager, "recall", query="sharedharbor")["result"]["records"] == []
             before, = dispatch(query=query)["records"]
             assert before["record_id"] == initial["record_id"] and json.loads(before["claim"]) == doc
+            if "keyword_preview" in expected:
+                short = dispatch(query="sharedharbor", keyword_preview=True, max_bytes=1024)
+                assert len(canonical(short)) <= 1024 and short["schema"] == "onoes-mind/project-preview/v1"
+                hit, = short["records"]
+                assert "sharedharbor" in hit["excerpt"] and "claim" not in hit
+                assert hit["provenance"] == before["provenance"]
+                assert dispatch(query="sharedharbor", expand_record_id=hit["record_id"])["records"] == [before]
+                assert dispatch(query="privateharbor", keyword_preview=True)["records"] == []
             if supports_brief:
                 compact = dispatch(query=query, handoff_brief=True)
                 assert compact["schema"] == "onoes-mind/handoff-brief/v1"
@@ -128,6 +141,10 @@ def test_hermes_discovery_and_independent_memory_routes(fixture, tmp_path, monke
             options = {"handoff_brief":True} if supports_brief else {}
             updated, = dispatch(query=query, **options)["records"]
             assert updated["revision_id"] != before["revision_id"]
+            if "keyword_preview" in expected:
+                assert dispatch(query="sharedharbor", expand_record_id=before["record_id"])["records"] == []
+                fresh, = dispatch(query="newharbor", keyword_preview=True)["records"]
+                assert fresh["revision_id"] == updated["revision_id"]
             expanded, = dispatch(query=query)["records"]
             assert json.loads(expanded["claim"]) == current
             assert expanded["revision_id"] == updated["revision_id"]

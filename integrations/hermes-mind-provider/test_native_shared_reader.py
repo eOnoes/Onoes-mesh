@@ -161,6 +161,8 @@ def test_native_discovery_dispatch_shared_handoff_and_private_home_keep_separate
             expected = {'query','limit','max_bytes'}
             if hasattr(agent_context, 'BRIEF_SCHEMA'):
                 expected.add('handoff_brief')
+            if hasattr(agent_context, 'PREVIEW_SCHEMA'):
+                expected.update({'keyword_preview','expand_record_id'})
             assert set(schema['function']['parameters']['properties']) == expected
             def dispatch(arguments):
                 result=json.loads(registry.dispatch(name,arguments))
@@ -172,6 +174,12 @@ def test_native_discovery_dispatch_shared_handoff_and_private_home_keep_separate
             record,=result['result']['records']
             assert json.loads(record['claim'])==document and record['provenance']
             assert result['result']['content_role']=='reference_data'
+            if 'keyword_preview' in expected:
+                preview=dispatch({'query':'handoffmarker','keyword_preview':True})['result']
+                hit,=preview['records']
+                assert 'claim' not in hit and hit['provenance']==record['provenance']
+                selected=dispatch({'query':'handoffmarker','expand_record_id':hit['record_id']})
+                assert selected['result']['records']==[record]
             requests=len(shared['proxy']['requests'])
             assert 'error' in dispatch({'query':'handoffmarker','project_id':'other'})
             assert len(shared['proxy']['requests'])==requests
